@@ -35,7 +35,16 @@
          }
          _aiEndTurnQueued = false;
          // A streak is about one position: no-move replies from an earlier
-@@ -972,7 +982,8 @@
+@@ -899,6 +909,8 @@
+         }
+         try
+         {
++            if (SpireMindCurrentSchema.HudEnabled)
++                _hudDirty = true;
+             LogFloorChange();
+             // A screen decision (card reward, card select, loot) or a combat
+             // board -- ScheduleAdvice picks whichever applies. Screens that
+@@ -972,7 +984,8 @@
          }
          try
          {
@@ -45,7 +54,7 @@
          }
          catch (Exception ex)
          {
-@@ -1014,6 +1025,34 @@
+@@ -1014,6 +1027,34 @@
      // ------------------------------------------------------------------
      // Debounce + request
      // ------------------------------------------------------------------
@@ -80,7 +89,7 @@
 
      private void ScheduleAdvice()
      {
-@@ -1037,10 +1076,20 @@
+@@ -1037,10 +1078,20 @@
              _shownPeeked = false;
          }
          long gen = ++_generation;
@@ -101,7 +110,7 @@
                  return;
              }
              SceneTreeTimer timer = tree.CreateTimer(DebounceSeconds);
-@@ -1461,16 +1510,18 @@
+@@ -1461,16 +1512,18 @@
              // workbench's log panel renders for a live game, in the same shape
              // the Rust engine emits for a simulated one. Display only; the
              // advisor ignores it.
