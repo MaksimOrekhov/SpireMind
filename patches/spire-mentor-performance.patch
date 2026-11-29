@@ -199,20 +199,21 @@
 
          /// <summary>The copy of the game's glow (card outline or End Turn
          /// glow), and the node it was put into.</summary>
-@@ -115,7 +120,11 @@
+@@ -115,7 +120,12 @@
 
      private CanvasLayer? _layer;
      private readonly List<Ring> _rings = new();
 -    private bool _hooked;
 +    private SceneTree? _frameTree;
 +    private Panel? _spireMindFrame;
++    private Panel? _spireMindBadge;
 +    private Creature? _spireMindTarget;
 +    private NCreature? _spireMindTargetNode;
-+    private Ring? _spireMindTargetFrame;
++    private Control? _spireMindReticleAnchor;
      private ulong _frame;
      private readonly List<(NHandCardHolder Holder, Vector2 From, Vector2 To)> _pendingUnlift = new();
 
-@@ -167,6 +176,13 @@
+@@ -167,6 +177,13 @@
                  .Where(m => m.TargetIndex != null || m.AllyIndex != null)
                  .OrderBy(m => m.Order ?? int.MaxValue)
                  .FirstOrDefault(m => m.Tier != MarkTier.Alt);
@@ -226,7 +227,7 @@
              Hook();
              OnFrame();
          });
-@@ -189,7 +205,10 @@
+@@ -189,16 +206,35 @@
                  }
                  if (GodotObject.IsInstanceValid(r.Frame))
                  {
@@ -238,10 +239,16 @@
                  }
                  if (r.Badge != null && GodotObject.IsInstanceValid(r.Badge))
                  {
-@@ -198,6 +217,15 @@
+-                    r.Badge.QueueFreeSafely();
++                    if (SpireMindCurrentSchema.HudEnabled)
++                        r.Badge.Visible = false;
++                    else
++                        r.Badge.QueueFreeSafely();
+                 }
              }
              _rings.Clear();
              _pinnedTarget = null;
+-            DropReticle();
 +            if (SpireMindCurrentSchema.HudEnabled)
 +            {
 +                if (_frameTree != null && GodotObject.IsInstanceValid(_frameTree))
@@ -249,27 +256,89 @@
 +                _frameTree = null;
 +                _spireMindTarget = null;
 +                _spireMindTargetNode = null;
++                _spireMindReticleAnchor = null;
 +                HideSpireMindTarget();
 +            }
-             DropReticle();
++            else
++            {
++                DropReticle();
++            }
          });
      }
-@@ -244,6 +272,14 @@
+
+@@ -243,6 +279,41 @@
+             return null;
          }
 
-         Color color = TierColor(m.Tier);
-+        if (SpireMindCurrentSchema.HudEnabled)
++        bool hud = SpireMindCurrentSchema.HudEnabled;
++        Panel? frame = hud ? _spireMindFrame : null;
++        if (frame == null || !GodotObject.IsInstanceValid(frame))
 +        {
-+            if (_spireMindFrame == null || !GodotObject.IsInstanceValid(_spireMindFrame))
-+                _spireMindFrame = MakeSpireMindFrame(color, "SpireMindMark");
-+            ring.Frame = _spireMindFrame;
-+            ring.Pad = 4f;
-+            return ring;
++            frame = MakeMarkFrame(m);
++            _layer!.AddChildSafely(frame);
++            if (hud)
++                _spireMindFrame = frame;
 +        }
++        ring.Frame = frame;
++
++        if (m.Order is int order)
++        {
++            Panel? badge = hud ? _spireMindBadge : null;
++            if (badge == null || !GodotObject.IsInstanceValid(badge))
++            {
++                badge = MakeBadge(order, m.Tier);
++                _layer!.AddChildSafely(badge);
++                if (hud)
++                    _spireMindBadge = badge;
++            }
++            ring.Badge = badge;
++        }
++        if (!hud && m.Tier == MarkTier.Best && !SpireMentorModConfig.ReduceEffects)
++        {
++            Tween pulse = frame.CreateTween().SetLoops();
++            pulse.TweenProperty(frame, "self_modulate:a", 0.55f, 0.8).SetTrans(Tween.TransitionType.Sine);
++            pulse.TweenProperty(frame, "self_modulate:a", 1.0f, 0.8).SetTrans(Tween.TransitionType.Sine);
++            ring.Pulse = pulse;
++        }
++        return ring;
++    }
++
++    private static Panel MakeMarkFrame(Mark m)
++    {
+         Color color = TierColor(m.Tier);
          var style = new StyleBoxFlat
          {
-             // A soft rounded glow, not a hard box: thin line, wide halo.
-@@ -338,12 +374,24 @@
+@@ -263,28 +334,7 @@
+             Visible = false,
+         };
+         frame.AddThemeStyleboxOverride("panel", style);
+-        _layer!.AddChildSafely(frame);
+-        ring.Frame = frame;
+-
+-        if (m.Order is int order)
+-        {
+-            // A sibling of the frame, in screen space -- not its child under an
+-            // inverse scale: over the card-reward Skip button the child badge
+-            // came out as a frame-wide pill with the "1" mid-button (live,
+-            // 2026-11-13). Place sizes it every frame.
+-            ring.Badge = MakeBadge(order, m.Tier);
+-            _layer!.AddChildSafely(ring.Badge);
+-        }
+-        if (m.Tier == MarkTier.Best && !SpireMentorModConfig.ReduceEffects)
+-        {
+-            // Breathes: the ring itself (self_modulate, so not the badge), or
+-            // the card glow's width once it exists (see EnsureCardGlow).
+-            Tween pulse = frame.CreateTween().SetLoops();
+-            pulse.TweenProperty(frame, "self_modulate:a", 0.55f, 0.8).SetTrans(Tween.TransitionType.Sine);
+-            pulse.TweenProperty(frame, "self_modulate:a", 1.0f, 0.8).SetTrans(Tween.TransitionType.Sine);
+-            ring.Pulse = pulse;
+-        }
+-        return ring;
++        return frame;
+     }
+
+     private static Color TierColor(MarkTier tier) => tier switch
+@@ -338,12 +388,24 @@
 
      private void Hook()
      {
@@ -300,7 +369,7 @@
      }
 
      private string? _targetHoverFailure;
-@@ -372,13 +420,18 @@
+@@ -372,13 +434,23 @@
          {
              return;
          }
@@ -316,14 +385,28 @@
 +        if (_layer.Visible != visible)
 +            _layer.Visible = visible;
 +        if (SpireMindCurrentSchema.HudEnabled && (!visible || _rings.Count == 0))
++        {
++            if (_rings.Count != 0 && _rings[0].Glow is { } glow && GodotObject.IsInstanceValid(glow))
++                SetSpireMindFrameVisibility(glow, false);
++            HideSpireMindTarget();
 +            return;
++        }
 +
 +        NPlayerHand? handUi = !SpireMindCurrentSchema.HudEnabled || _rings[0].Card != null
 +            ? NPlayerHand.Instance : null;
          bool handAlive = handUi != null && GodotObject.IsInstanceValid(handUi);
          foreach (Ring r in _rings)
          {
-@@ -407,7 +460,58 @@
+@@ -397,7 +469,7 @@
+             }
+             if (r.Badge != null && GodotObject.IsInstanceValid(r.Badge))
+             {
+-                r.Badge.Visible = r.Frame.Visible;
++                SetSpireMindFrameVisibility(r.Badge, r.Frame.Visible);
+             }
+         }
+         FlushUnlifts();
+@@ -407,7 +479,75 @@
              DropReticle();
              return;
          }
@@ -332,22 +415,6 @@
 +            UpdateSpireMindTarget();
 +        else
 +            UpdateReticle(handAlive ? handUi : null, visible);
-+    }
-+
-+    private Panel MakeSpireMindFrame(Color color, string name)
-+    {
-+        var style = new StyleBoxFlat { DrawCenter = false, BorderColor = color, AntiAliasing = false };
-+        style.SetBorderWidthAll(3);
-+        var panel = new Panel
-+        {
-+            Name = name,
-+            MouseFilter = Control.MouseFilterEnum.Ignore,
-+            FocusMode = Control.FocusModeEnum.None,
-+            Visible = false,
-+        };
-+        panel.AddThemeStyleboxOverride("panel", style);
-+        _layer!.AddChildSafely(panel);
-+        return panel;
 +    }
 +
 +    private void UpdateSpireMindTarget()
@@ -359,31 +426,64 @@
 +        }
 +        if (_spireMindTargetNode == null || !GodotObject.IsInstanceValid(_spireMindTargetNode))
 +            _spireMindTargetNode = CreatureNode(target);
-+        if (_spireMindTargetNode is not { } node || !node.IsVisibleInTree() ||
-+            !GodotObject.IsInstanceValid(node.Hitbox) || !node.Hitbox.IsVisibleInTree())
++        if (_spireMindTargetNode is not { } node || !node.IsVisibleInTree())
 +        {
 +            HideSpireMindTarget();
 +            return;
 +        }
-+        if (_spireMindTargetFrame == null || !GodotObject.IsInstanceValid(_spireMindTargetFrame.Frame))
-+            _spireMindTargetFrame = new Ring { Frame = MakeSpireMindFrame(TargetRed, "SpireMindTarget"), Pad = 5f };
-+        SetSpireMindFrameVisibility(_spireMindTargetFrame.Frame, Place(_spireMindTargetFrame, node.Hitbox, cardBadge: false));
++        if (_spireMindReticleAnchor == null || !GodotObject.IsInstanceValid(_spireMindReticleAnchor) ||
++            _reticle == null || !GodotObject.IsInstanceValid(_reticle))
++        {
++            _spireMindReticleAnchor = node.GetNodeOrNull<Control>("%SelectionReticle");
++            if (_spireMindReticleAnchor == null || !EnsureReticle(_spireMindReticleAnchor))
++            {
++                _spireMindReticleAnchor = null;
++                HideSpireMindTarget();
++                return;
++            }
++            _reticle!.Scale = Vector2.One;
++            _reticle.Modulate = new Color(TargetRed.R, TargetRed.G, TargetRed.B, 0.95f);
++            if (EnsureReticleBadge())
++                _reticleBadge!.Text = "1";
++        }
++        Control original = _spireMindReticleAnchor;
++        Control reticle = _reticle!;
++        Vector2 size = original.Size;
++        Vector2 position = original.GlobalPosition;
++        Vector2 pivot = original.PivotOffset;
++        if (reticle.Size != size)
++            reticle.Size = size;
++        if (reticle.GlobalPosition != position)
++            reticle.GlobalPosition = position;
++        if (reticle.PivotOffset != pivot)
++            reticle.PivotOffset = pivot;
++        SetSpireMindFrameVisibility(reticle, true);
++        if (_reticleBadge is { } badge && GodotObject.IsInstanceValid(badge))
++        {
++            Vector2 corner = reticle.GetGlobalTransformWithCanvas() * Vector2.Zero;
++            Vector2 badgePosition = corner - new Vector2(BadgeSize * 0.5f, BadgeSize * 0.5f);
++            if (badge.Position != badgePosition)
++                badge.Position = badgePosition;
++            SetSpireMindFrameVisibility(badge, true);
++        }
 +    }
 +
 +    private void HideSpireMindTarget()
 +    {
-+        if (_spireMindTargetFrame is { } ring && GodotObject.IsInstanceValid(ring.Frame))
-+            SetSpireMindFrameVisibility(ring.Frame, false);
++        if (_reticle != null && GodotObject.IsInstanceValid(_reticle))
++            SetSpireMindFrameVisibility(_reticle, false);
++        if (_reticleBadge is { } badge && GodotObject.IsInstanceValid(badge))
++            SetSpireMindFrameVisibility(badge, false);
 +    }
 +
-+    private static void SetSpireMindFrameVisibility(Control frame, bool visible)
++    private static void SetSpireMindFrameVisibility(CanvasItem item, bool visible)
 +    {
-+        if (frame.Visible != visible)
-+            frame.Visible = visible;
++        if (item.Visible != visible)
++            item.Visible = visible;
      }
 
      /// <summary>The cards the last advice pulled out and this one does not:
-@@ -434,6 +538,11 @@
+@@ -434,6 +574,11 @@
 
      private void PlaceRing(Ring r, NPlayerHand? handUi, bool visible)
      {
@@ -395,7 +495,7 @@
          // A card: the hand's (by model) or a screen's (a card holder).
          NCard? card = null;
          if (r.Card != null)
-@@ -496,6 +605,38 @@
+@@ -496,6 +641,50 @@
          }
 
          r.Frame.Visible = Place(r, Drawn(node), cardBadge: false);
@@ -414,6 +514,8 @@
 +        if (anchor == null || !GodotObject.IsInstanceValid(anchor) || !anchor.IsVisibleInTree())
 +        {
 +            SetSpireMindFrameVisibility(ring.Frame, false);
++            if (ring.Glow is { } glow && GodotObject.IsInstanceValid(glow))
++                SetSpireMindFrameVisibility(glow, false);
 +            return;
 +        }
 +        if (anchor is NCardHolder holder && holder.CardNode is { } reward &&
@@ -423,6 +525,14 @@
 +            !ring.Visual.IsVisibleInTree() || ring.Anchor != anchor)
 +        {
 +            ring.Anchor = anchor;
++            ring.LastSize = Vector2.Zero;
++            if (anchor is NCard card)
++                EnsureCardGlow(ring, card, visible: true);
++            else if (anchor is NEndTurnButton button)
++                EnsureEndTurnGlow(ring, button, visible: true);
++            else
++                DropGlow(ring);
++            ring.Frame.SelfModulate = new Color(1, 1, 1, ring.Glow == null ? 1f : 0f);
 +            ring.Visual = anchor switch
 +            {
 +                NCard => anchor.GetNodeOrNull<Control>("%Frame") is { Size.X: > 1f } face && face.IsVisibleInTree() ? face : anchor,
@@ -430,11 +540,13 @@
 +                _ => Drawn(anchor),
 +            };
 +        }
-+        SetSpireMindFrameVisibility(ring.Frame, Place(ring, ring.Visual, cardBadge: false));
++        if (ring.Glow is { } activeGlow && GodotObject.IsInstanceValid(activeGlow))
++            SetSpireMindFrameVisibility(activeGlow, true);
++        SetSpireMindFrameVisibility(ring.Frame, Place(ring, ring.Visual, cardBadge: anchor is NCard));
      }
 
      /// <summary>
-@@ -543,6 +684,13 @@
+@@ -543,6 +732,13 @@
          if (Math.Abs(scale.X) < 0.01f || Math.Abs(scale.Y) < 0.01f)
          {
              return false;
@@ -448,12 +560,141 @@
          }
          // An NCard's origin is its centre (SimHud.CardFaceRect); everything
          // else here is a top-left-origin Control.
-@@ -1002,6 +1150,8 @@
+@@ -604,9 +800,15 @@
+             glow.Name = "SpireMentorGlow";
+             glow.UniqueNameInOwner = false;
+             IgnoreMouse(glow);
+-            if (original.Material is ShaderMaterial shared && shared.Duplicate() is ShaderMaterial own)
+-            {
+-                glow.Material = own;
++            if (original.Material is ShaderMaterial shared)
++            {
++                if (shared.Duplicate() is ShaderMaterial own)
++                    glow.Material = own;
++                else if (SpireMindCurrentSchema.HudEnabled)
++                {
++                    glow.QueueFreeSafely();
++                    return;
++                }
+             }
+             parent.AddChild(glow);
+             parent.MoveChild(glow, original.GetIndex());
+@@ -663,7 +865,7 @@
+             glow.Scale = Vector2.One * 0.5f;
+             r.Glow = glow;
+             r.GlowHost = button;
+-            if (r.Mark.Tier == MarkTier.Best && !SpireMentorModConfig.ReduceEffects)
++            if (!SpireMindCurrentSchema.HudEnabled && r.Mark.Tier == MarkTier.Best && !SpireMentorModConfig.ReduceEffects)
+             {
+                 r.Pulse?.Kill();
+                 Tween t = glow.CreateTween().SetLoops();
+@@ -709,6 +911,8 @@
+             {
+                 r.Pulse.Kill();
+             }
++            if (SpireMindCurrentSchema.HudEnabled)
++                SetSpireMindFrameVisibility(r.Glow, false);
+             r.Glow.QueueFreeSafely();
+         }
+         r.Glow = null;
+@@ -790,12 +994,46 @@
+             return;
+         }
+
++        if (!EnsureReticle(original))
++            return;
++        Control reticle = _reticle!;
++
++        bool ally = mark!.AllyIndex is int && mark.TargetIndex is not int;
++        Color color = ally ? AllyGreen : TargetRed;
++        // Where the game keeps its own (it sizes it to the creature's bounds).
++        reticle.Size = original.Size;
++        reticle.GlobalPosition = original.GlobalPosition;
++        reticle.PivotOffset = original.PivotOffset;
++        float breathe = SpireMentorModConfig.ReduceEffects
++            ? 1f
++            : 1f + 0.025f * (float)Math.Sin(_frame * 0.1);
++        reticle.Scale = Vector2.One * breathe;
++        reticle.Modulate = new Color(color.R, color.G, color.B, 0.95f);
++        reticle.Visible = true;
++
++        if (EnsureReticleBadge())
++        {
++            if (_reticleBadge!.GetThemeStylebox("normal") is StyleBoxFlat badge)
++            {
++                badge.BgColor = color;
++            }
++            _reticleBadge.Text = mark.Order is int o
++                ? o.ToString(System.Globalization.CultureInfo.InvariantCulture)
++                : "◎";
++            Vector2 corner = reticle.GetGlobalTransformWithCanvas() * Vector2.Zero;
++            _reticleBadge.Position = corner - new Vector2(BadgeSize * 0.5f, BadgeSize * 0.5f);
++            _reticleBadge.Visible = true;
++        }
++    }
++
++    private bool EnsureReticle(Control original)
++    {
+         if (_reticle == null || !GodotObject.IsInstanceValid(_reticle) || _reticleHost != original.GetParent())
+         {
+             DropReticle();
+             if (original.Duplicate(0) is not Control copy || original.GetParent() is not Node parent)
+             {
+-                return;
++                return false;
+             }
+             copy.Name = "SpireMentorTarget";
+             copy.UniqueNameInOwner = false;
+@@ -809,39 +1047,15 @@
+             _reticle = copy;
+             _reticleHost = parent;
+         }
+-
+-        bool ally = mark!.AllyIndex is int && mark.TargetIndex is not int;
+-        Color color = ally ? AllyGreen : TargetRed;
+-        // Where the game keeps its own (it sizes it to the creature's bounds).
+-        _reticle.Size = original.Size;
+-        _reticle.GlobalPosition = original.GlobalPosition;
+-        _reticle.PivotOffset = original.PivotOffset;
+-        float breathe = SpireMentorModConfig.ReduceEffects
+-            ? 1f
+-            : 1f + 0.025f * (float)Math.Sin(_frame * 0.1);
+-        _reticle.Scale = Vector2.One * breathe;
+-        _reticle.Modulate = new Color(color.R, color.G, color.B, 0.95f);
+-        _reticle.Visible = true;
+-
+-        if (EnsureReticleBadge())
+-        {
+-            if (_reticleBadge!.GetThemeStylebox("normal") is StyleBoxFlat badge)
+-            {
+-                badge.BgColor = color;
+-            }
+-            _reticleBadge.Text = mark.Order is int o
+-                ? o.ToString(System.Globalization.CultureInfo.InvariantCulture)
+-                : "◎";
+-            Vector2 corner = _reticle.GetGlobalTransformWithCanvas() * Vector2.Zero;
+-            _reticleBadge.Position = corner - new Vector2(BadgeSize * 0.5f, BadgeSize * 0.5f);
+-            _reticleBadge.Visible = true;
+-        }
++        return true;
+     }
+
+     private void DropReticle()
+     {
+         if (_reticle != null && GodotObject.IsInstanceValid(_reticle))
+         {
++            if (SpireMindCurrentSchema.HudEnabled)
++                SetSpireMindFrameVisibility(_reticle, false);
+             _reticle.QueueFreeSafely();
+         }
+         _reticle = null;
+@@ -1002,6 +1216,9 @@
          // generic rings live here; the glows live in the game's own trees.
          _layer = new CanvasLayer { Name = "SpireMentorHighlightLayer", Layer = 97 };
          tree.Root.AddChildSafely(_layer);
 +        _spireMindFrame = null;
-+        _spireMindTargetFrame = null;
++        _spireMindBadge = null;
++        _spireMindReticleAnchor = null;
          _reticleBadge = null;
          return true;
      }
