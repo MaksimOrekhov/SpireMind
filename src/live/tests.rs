@@ -14,6 +14,8 @@ use super::{
 use crate::{contract::Context, model};
 use clap::Parser;
 
+mod cold_start;
+
 // Hand-authored, artificial Advisor wire, not a capture from Slay the Spire 2.
 fn card(id: &str, name: &str, kind: &str, cost: u8, target: &str) -> Value {
     json!({"id":id,"name":name,"type":kind,"cost":cost,"base_cost":cost,"effective_cost":cost,"upgrade_level":0,"target_type":target,"stats":null})

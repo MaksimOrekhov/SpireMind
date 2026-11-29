@@ -1,4 +1,7 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Once,
+};
 
 use serde_json::{Value, json};
 use sts2_advisor::{
@@ -15,7 +18,7 @@ use sts2_core::{
 };
 use sts2_e2e::{
     build::Scope,
-    env::{Driver, Next},
+    env::{Driver, Next, ensure_engine_installed},
     net::E2eNet,
     tokens::TokCache,
 };
@@ -494,6 +497,13 @@ pub(super) fn remove_pickup_only_relics(relics: &mut Vec<Value>) {
 }
 
 pub(super) fn reconstruct(obs: &Observation) -> Result<RunManager> {
+    static CONTENT_REGISTRIES: Once = Once::new();
+    CONTENT_REGISTRIES.call_once(|| {
+        let _scope = Scope::enter(BUILD);
+        // Reconstruction and legal action checks run before Driver::new.
+        ensure_engine_installed();
+    });
+
     let mut board = obs.board.clone();
     if board["map"].is_null() {
         return Err(Failure::new(
