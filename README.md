@@ -37,9 +37,13 @@ cargo run --release --locked -- recommend map --seed 160000000
 
 ## SM-02. Советник для запущенной игры
 
-Live-клиент читает `advice_request` мода **Spire Mentor 0.11.10** с закреплённым расширением наблюдателя SpireMind. Заявленная граница — одиночный стандартный Ironclad A0 или A10, игра `v0.111.0` (`41cef1ea`) или `v0.111.1` (`cc1f9462`), модель SM-01. Фактический статус каждой поверхности записан в [отчёте SM-02](docs/research/live-results.md).
+Live-клиент читает `advice_request` мода **Spire Mentor 0.11.10** с закреплённым расширением наблюдателя SpireMind. Допускается одиночный стандартный Ironclad A0–A3 или A10, игра `v0.111.0` (`41cef1ea`) или `v0.111.1` (`cc1f9462`), модель SM-01. A1–A3 проверены офлайн с оригинальными весами. История живой валидации и её границы приведены в [отчёте SM-02](docs/research/native-current-live-validation.md).
 
-Экспериментальная сборка наблюдателя `--native-current` включает боевой прототип C. Ей соответствует флаг `live --native-current`. Установка этой DLL согласуется отдельно. [Контракт, сборка и сценарий проверки](docs/research/native-current-prototype.md)
+Встроенный HUD готовится командой `python scripts/prepare_observer.py --hud --output .local/hud-source`. Запустите клиент с `live --native-current --release-info <release_info.json>`. HUD автоматически согласует версию протокола с клиентом и переключается по F4. Его отдельная сборка включает только наблюдение и отображение. Для установки DLL требуется отдельное согласование. [Сборка, протокол, проверка и откат HUD](docs/research/native-current-hud.md)
+
+### Терминальный режим с предыдущим наблюдателем
+
+Сборка наблюдателя `--native-current` включает боевой профиль C и работает с тем же флагом клиента. [Контракт, сборка и сценарий проверки](docs/research/native-current-prototype.md)
 
 1. Установите BaseLib 3.4.7 и сборку Spire Mentor 0.11.10 с [расширением жизненного цикла](docs/research/live-results.md#сборка-расширения-наблюдателя). Запустите игру с модами. В **Mod Configuration → Spire Mentor** выключите **Auto-launch Python advisor** и включите режим **Coach** или **Hints**. Оставьте Auto Play и Auto Battle выключенными.
 2. Из корня SpireMind выполните `python scripts/setup.py`, затем `python scripts/setup.py --check-source`. Соберите `cargo build --release --locked` в **x64 Native Tools Command Prompt for VS 2022**. Обновлённый MSVC нужен для транзитивного кода upstream. При запуске уже собранного CLI компилятор и Python не используются.
