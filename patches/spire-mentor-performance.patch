@@ -1,9 +1,10 @@
 --- a/spire-mentor-mod/SimAdvisor.cs
 +++ b/spire-mentor-mod/SimAdvisor.cs
-@@ -623,6 +623,14 @@
+@@ -623,7 +623,15 @@
          }
          try
          {
+-            SimScreenDecision? current = SimScreenAdvice.Describe();
 +            if (SpireMindCurrentSchema.HudEnabled && !BridgeServer.Instance.IsClientConnected)
 +            {
 +                _observerConnection = 0;
@@ -12,9 +13,10 @@
 +                RetireObserver();
 +                return;
 +            }
-             SimScreenDecision? current = SimScreenAdvice.Describe();
++            SimScreenDecision? current = SimScreenAdvice.Describe(mapWitnessOnly: SpireMindCurrentSchema.HudEnabled);
              if (current != null)
                  _nativeSettlePending = false;
+             GodotObject? screen = current?.Screen;
 @@ -643,7 +651,8 @@
              // few ticks for its pick to land in the deck / relics / map.
              SimChoiceCapture.OnPoll(current, changed: !unchanged);
@@ -135,6 +137,54 @@
                  if (runState?.CurrentMapCoord != null)
                      state["map"] = SimStateExtractor.SerializeMapGraph(runState);
                  AddLanguage(state);
+@@ -1818,7 +1871,7 @@
+                     _observerLease = new SpireMindLease(_inflightObserverConnection, requestId,
+                         stateId, _positionEpoch, forScreen, _inflightObserverKey);
+                     if (displays) _hudLease = _observerLease;
+-                    ConfirmObserver(SimScreenAdvice.Describe());
++                    ConfirmObserver(SimScreenAdvice.Describe(mapWitnessOnly: SpireMindCurrentSchema.HudEnabled));
+                 }
+                 _inflightRequestId = null;
+                 _inflightStateId = -1;
+@@ -3236,36 +3289,8 @@
+     private static Dictionary<string, object> ModCapabilities() =>
+         new() { ["spiremind_hud"] = SpireMindHudPacket.WireVersion, ["spiremind_hud_metrics"] = 1, ["coach"] = 2, ["spiremind_lease"] = 1, ["spiremind_power_visibility"] = 1, ["spiremind_card_status"] = 1, ["spiremind_potion_targets"] = 1, ["spiremind_relic_witness"] = 1, ["spiremind_power_tooltip"] = 1, ["spiremind_native_current"] = SpireMindCurrentSchema.Enabled ? SpireMindCurrent.Version : 0 };
+
+-    private static string? ObserverKey(SimScreenDecision screen)
+-    {
+-        string[] keys;
+-        string field;
+-        if (screen.AdviceFor == "card_reward")
+-        {
+-            field = "cards";
+-            keys = new[] { "index", "id", "upgrade_level", "upgraded", "cost", "enchantment", "enchantment_amount" };
+-        }
+-        else if (screen.AdviceFor == "map_select")
+-        {
+-            field = "nodes";
+-            keys = new[] { "index", "row", "col", "type" };
+-        }
+-        else
+-        {
+-            return null;
+-        }
+-        if (!screen.State.TryGetValue(field, out object? value) ||
+-            value is not IEnumerable<Dictionary<string, object?>> options)
+-            return null;
+-        return JsonSerializer.Serialize(new
+-        {
+-            screen.AdviceFor,
+-            screen.SignatureOrDefault,
+-            Floor = screen.State.GetValueOrDefault("floor"),
+-            CanSkip = screen.State.GetValueOrDefault("can_skip"),
+-            Options = options.Select(option => keys.Select(key => option.GetValueOrDefault(key)).ToArray())
+-        });
+-    }
++    private static string? ObserverKey(SimScreenDecision screen) =>
++        SpireMindCurrent.ScreenKey(screen.AdviceFor, screen.SignatureOrDefault, screen.State);
+
+     private void ConfirmObserver(SimScreenDecision? screen)
+     {
 --- a/spire-mentor-mod/SimHighlights.cs
 +++ b/spire-mentor-mod/SimHighlights.cs
 @@ -101,6 +101,11 @@
@@ -446,6 +496,56 @@
                  return;
              }
              Vector2 want;
+--- a/spire-mentor-mod/SimScreenAdvice.cs
++++ b/spire-mentor-mod/SimScreenAdvice.cs
+@@ -164,7 +164,7 @@
+     /// the top of the overlay stack, or the room underneath it -- or null when
+     /// there isn't one we understand. Main thread only.
+     /// </summary>
+-    public static SimScreenDecision? Describe()
++    public static SimScreenDecision? Describe(bool mapWitnessOnly = false)
+     {
+         // Mid-travel nothing on screen is a question. The room we are leaving
+         // stays in the tree, visible and with an enabled Proceed, until the
+@@ -200,7 +200,7 @@
+         // and the map advice + route overlay never came back. Events,
+         // shops and rest sites push nothing, which is why they kept
+         // working (2026-08-06).
+-        SimScreenDecision? map = Try(DescribeMap, nameof(DescribeMap));
++        SimScreenDecision? map = Try(() => DescribeMap(mapWitnessOnly), nameof(DescribeMap));
+         if (map != null)
+         {
+             return map;
+@@ -1621,7 +1621,7 @@
+     /// nodes, offered only while the map is open AND travellable (it can be
+     /// peeked at from inside a room, where nothing can be walked to).
+     /// </summary>
+-    private static SimScreenDecision? DescribeMap()
++    private static SimScreenDecision? DescribeMap(bool witnessOnly)
+     {
+         NMapScreen? map = LiveMap();
+         if (map == null || !map.IsOpen || !map.IsVisibleInTree() || !map.IsTravelEnabled)
+@@ -1653,9 +1653,18 @@
+         {
+             [NonCombatBridgeProtocol.TypeField] = "map_select",
+             ["nodes"] = nodes,
+-            ["map"] = SimStateExtractor.SerializeMapGraph(runState),
+         };
+-        SimStateExtractor.ApplyEnvelope(state, runState, LocalContext.GetMe(runState));
++        if (witnessOnly)
++        {
++            // The lease and manual-pick correlation use floor, signature and
++            // offered nodes. Only a request needs the full graph and run DTO.
++            state["floor"] = runState.TotalFloor;
++        }
++        else
++        {
++            state["map"] = SimStateExtractor.SerializeMapGraph(runState);
++            SimStateExtractor.ApplyEnvelope(state, runState, LocalContext.GetMe(runState));
++        }
+
+         // The map node lives for the whole act, so its identity cannot tell
+         // two map decisions apart; the visit count plus the offer can.
 --- a/spire-mentor-mod/SimTargetHover.cs
 +++ b/spire-mentor-mod/SimTargetHover.cs
 @@ -49,6 +49,8 @@

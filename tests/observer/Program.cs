@@ -65,6 +65,10 @@ Check(SpireMindCurrent.HandInstance(firstCard) != SpireMindCurrent.HandInstance(
 Check(SpireMindCurrent.IsSettled(0), "empty play pile is settled");
 Check(!SpireMindCurrent.IsSettled(1) && !SpireMindCurrent.IsSettled(null), "resolving or unobserved play pile cannot request or confirm advice");
 string admitted = frameA.ToJsonString();
+const string canonicalCombat = """
+    {"type":"advice_request","state_id":42,"request_id":"a42","run_state":{"gold":5},"player":{"energy":3,"powers":[{"id":"CRIMSON_MANTLE","vars":{"SelfDamage":2}}]},"hand":[{"id":"BASH","combat_vars":{"return_if_played_round":2}}],"draw_pile":{"count":2,"cards":[{"id":"ANGER"},{"id":"BASH"}]},"enemies":[{"id":"NIBBIT","intents":[{"intent_type":"Attack","damage":5}],"current_move":"CURRENT","completed_move_flags":{"performed":true}}],"native_current":1}
+    """;
+Check(admitted == canonicalCombat, "streamed combat projection preserves canonical wire bytes");
 foreach (string forbidden in new[] { "hidden", "rng", "uid", "stable_idx", "pinned_top", "future_result", "forced_next", "forecast" })
     Check(!admitted.Contains(forbidden), $"native frame excludes {forbidden}");
 string key = SpireMindCurrent.Key(frameA);
@@ -85,6 +89,28 @@ for (int i = 0; i < 22; i++)
 frameB["player"]!["powers"]![0]!["vars"]!["SelfDamage"] = 3;
 Check(nativeLease.Confirm(4, 18, null, SpireMindCurrent.Key(frameB)) is null, "changed current counter invalidates advice");
 Console.WriteLine("Native current-state producer checks passed");
+
+var mapNodes = new List<Dictionary<string, object?>>
+{
+    new() { ["index"] = 0, ["row"] = 4, ["col"] = 2, ["type"] = "Monster" },
+    new() { ["index"] = 1, ["row"] = 4, ["col"] = 3, ["type"] = "Elite" },
+};
+var mapWitness = new Dictionary<string, object> { ["floor"] = 4, ["nodes"] = mapNodes };
+var fullMap = new Dictionary<string, object>(mapWitness)
+{
+    ["map"] = new object(),
+    ["run_state"] = new object(),
+    ["state_id"] = 12L,
+};
+const string mapSignature = "map:4:2,4|3,4";
+string? mapKey = SpireMindCurrent.ScreenKey("map_select", mapSignature, fullMap);
+Check(mapKey != null && SpireMindCurrent.ScreenKey("map_select", mapSignature, mapWitness) == mapKey,
+    "map probe and full inference request use the same confirmation key");
+mapNodes[1]["type"] = "RestSite";
+Check(SpireMindCurrent.ScreenKey("map_select", mapSignature, mapWitness) != mapKey,
+    "map probe retires advice when a visible destination changes");
+Check(SpireMindCurrent.ScreenKey("map_select", mapSignature, new()) is null,
+    "map probe remains fail-closed without visible choices");
 
 const string hud = """
     {"action":"spiremind_hud","version":1,"request_id":"a4","state_id":11,"status":"ok",

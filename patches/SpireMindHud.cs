@@ -121,7 +121,7 @@ internal sealed partial class SimAdvisor
                 }
                 else if (_hudDirty)
                 {
-                    SimScreenDecision? decision = SimScreenAdvice.Describe();
+                    SimScreenDecision? decision = SimScreenAdvice.Describe(mapWitnessOnly: true);
                     object? screen = decision?.Screen;
                     string? key = decision != null ? ObserverKey(decision) : CurrentCombatObserverKey();
                     if (_hudLease!.DisplayMatches(connection, _positionEpoch, screen, key) &&

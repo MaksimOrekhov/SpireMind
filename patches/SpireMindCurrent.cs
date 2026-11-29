@@ -17,6 +17,9 @@ internal static class SpireMindCurrent
     internal const int Version = 1;
     private static readonly JsonElement Schema = JsonSerializer.Deserialize<JsonElement>(SpireMindCurrentSchema.Json);
     private static readonly ConditionalWeakTable<object, CardHandle> HandHandles = new();
+    private static readonly string[] MapKeyFields = { "index", "row", "col", "type" };
+    private static readonly string[] RewardKeyFields =
+        { "index", "id", "upgrade_level", "upgraded", "cost", "enchantment", "enchantment_amount" };
     private static long _nextHandle;
 
     private sealed record CardHandle(long Id);
@@ -27,15 +30,37 @@ internal static class SpireMindCurrent
 
     internal static bool IsSettled(int? resolvingCards) => resolvingCards == 0;
 
+    internal static string? ScreenKey(string context, string signature, Dictionary<string, object> state)
+    {
+        (string field, string[] keys) = context switch
+        {
+            "map_select" => ("nodes", MapKeyFields),
+            "card_reward" => ("cards", RewardKeyFields),
+            _ => ("", Array.Empty<string>()),
+        };
+        if (keys.Length == 0 || !state.TryGetValue(field, out object? value) ||
+            value is not IEnumerable<Dictionary<string, object?>> options)
+            return null;
+        return JsonSerializer.Serialize(new
+        {
+            AdviceFor = context,
+            SignatureOrDefault = signature,
+            Floor = state.GetValueOrDefault("floor"),
+            CanSkip = state.GetValueOrDefault("can_skip"),
+            Options = options.Select(option => keys.Select(key => option.GetValueOrDefault(key)).ToArray()),
+        });
+    }
+
     internal static JsonObject Combat(Dictionary<string, object> state)
     {
         JsonElement source = JsonSerializer.SerializeToElement(state);
         // Native combat always carries an enemy list, including an empty list.
         if (source.GetProperty("enemies").ValueKind != JsonValueKind.Array)
             throw new JsonException("Invalid native current-state enemies");
-        JsonObject frame = Project(source, Schema.GetProperty("frame"), root: true)!.AsObject();
-        frame["native_current"] = Version;
-        return frame;
+        var bytes = new ArrayBufferWriter<byte>();
+        using (var writer = new Utf8JsonWriter(bytes))
+            Project(writer, source, Schema.GetProperty("frame"), root: true);
+        return JsonNode.Parse(bytes.WrittenSpan)!.AsObject();
     }
 
     internal static string Key(JsonObject frame)
@@ -68,10 +93,14 @@ internal static class SpireMindCurrent
         return JsonSerializer.Serialize(state);
     }
 
-    private static JsonNode? Project(JsonElement value, JsonElement shape, bool root = false, bool enemy = false)
+    private static void Project(Utf8JsonWriter output, JsonElement value, JsonElement shape,
+        bool root = false, bool enemy = false)
     {
         if (value.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined)
-            return null;
+        {
+            output.WriteNullValue();
+            return;
+        }
         if (shape.ValueKind == JsonValueKind.String)
         {
             string name = shape.GetString()!;
@@ -80,22 +109,27 @@ internal static class SpireMindCurrent
                 case "s" when value.ValueKind == JsonValueKind.String:
                 case "i" when value.ValueKind == JsonValueKind.Number && value.TryGetInt64(out _):
                 case "b" when value.ValueKind is JsonValueKind.True or JsonValueKind.False:
-                    return JsonValue.Create(value);
+                    value.WriteTo(output);
+                    return;
                 case "s": case "i": case "b":
                     throw new JsonException("Invalid native current-state scalar");
                 default:
-                    return Project(value, Schema.GetProperty(name), enemy: enemy);
+                    Project(output, value, Schema.GetProperty(name), enemy: enemy);
+                    return;
             }
         }
         if (shape.ValueKind == JsonValueKind.Array)
         {
-            IEnumerable<JsonNode?> entries = value.EnumerateArray().Select(row =>
-                Project(row, shape[0], enemy: enemy) ?? throw new JsonException("Null current-state list entry"));
+            output.WriteStartArray();
             if (shape.GetArrayLength() == 2)
-                entries = entries.OrderBy(row => row!.ToJsonString(), StringComparer.Ordinal);
-            return new JsonArray(entries.ToArray());
+                WriteSortedBag(output, value, shape[0]);
+            else
+                foreach (JsonElement row in value.EnumerateArray())
+                    WriteListEntry(output, row, shape[0], enemy);
+            output.WriteEndArray();
+            return;
         }
-        var result = new JsonObject();
+        output.WriteStartObject();
         foreach (JsonProperty field in shape.EnumerateObject())
         {
             // In the pinned release NextMove is the move already telegraphed.
@@ -103,18 +137,49 @@ internal static class SpireMindCurrent
             if (enemy && field.Name == "current_move")
             {
                 value.TryGetProperty("next_move_id", out JsonElement nextMove);
-                result.Add(field.Name, Project(nextMove, field.Value));
+                output.WritePropertyName(field.Name);
+                Project(output, nextMove, field.Value);
             }
             else if (enemy && field.Name == "completed_move_flags" &&
                      value.TryGetProperty("ai", out JsonElement ai) && ai.ValueKind == JsonValueKind.Object)
             {
-                result.Add(field.Name, Project(ai, field.Value));
+                output.WritePropertyName(field.Name);
+                Project(output, ai, field.Value);
             }
             else if (value.TryGetProperty(field.Name, out JsonElement item))
             {
-                result.Add(field.Name, Project(item, field.Value, enemy: root && field.Name == "enemies"));
+                output.WritePropertyName(field.Name);
+                Project(output, item, field.Value, enemy: root && field.Name == "enemies");
             }
         }
-        return result;
+        if (root)
+            output.WriteNumber("native_current", Version);
+        output.WriteEndObject();
+    }
+
+    private static void WriteListEntry(Utf8JsonWriter output, JsonElement row, JsonElement shape, bool enemy)
+    {
+        if (row.ValueKind == JsonValueKind.Null)
+            throw new JsonException("Null current-state list entry");
+        Project(output, row, shape, enemy: enemy);
+    }
+
+    private static void WriteSortedBag(Utf8JsonWriter output, JsonElement value, JsonElement rowShape)
+    {
+        // Preserve the contract's ordinal order of projected JSON strings.
+        var entries = new List<string>(value.GetArrayLength());
+        var bytes = new ArrayBufferWriter<byte>();
+        using var rowWriter = new Utf8JsonWriter(bytes);
+        foreach (JsonElement row in value.EnumerateArray())
+        {
+            WriteListEntry(rowWriter, row, rowShape, enemy: false);
+            rowWriter.Flush();
+            entries.Add(System.Text.Encoding.UTF8.GetString(bytes.WrittenSpan));
+            bytes.Clear();
+            rowWriter.Reset();
+        }
+        entries.Sort(StringComparer.Ordinal);
+        foreach (string entry in entries)
+            output.WriteRawValue(entry);
     }
 }
