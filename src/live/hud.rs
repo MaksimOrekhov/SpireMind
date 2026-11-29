@@ -4,6 +4,24 @@ use super::session::Position;
 
 pub(super) const VERSION: u8 = 1;
 
+/// Stopwatch in the Windows producer reads the same system-wide QPC clock.
+/// This timestamp is display telemetry and never enters an observation.
+#[cfg(windows)]
+pub(super) fn render_clock() -> Option<i64> {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn QueryPerformanceCounter(value: *mut i64) -> i32;
+    }
+    let mut counter = 0;
+    // SAFETY: QueryPerformanceCounter writes one LARGE_INTEGER to this live out-pointer.
+    (unsafe { QueryPerformanceCounter(&mut counter) } != 0 && counter > 0).then_some(counter)
+}
+
+#[cfg(not(windows))]
+pub(super) fn render_clock() -> Option<i64> {
+    None
+}
+
 fn frame(position: Position, status: &str) -> Value {
     json!({
         "action": "spiremind_hud", "version": VERSION,

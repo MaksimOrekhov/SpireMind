@@ -293,6 +293,192 @@ fn native_current_checks_complete_vine_shambler_telegraph() {
 }
 
 #[test]
+fn native_current_checks_x_energy_spent_against_the_original_play() {
+    let _scope = sts2_e2e::build::Scope::enter(model::BUILD);
+    for energy in [0, 1, 5] {
+        let mut raw = native_board();
+        raw["player"]["energy"] = json!(energy);
+        raw["hand"] = json!([{
+            "id":"CASCADE","name":"Cascade","type":"Skill","target_type":"Self","base_cost":-1,
+            "cost":0,"effective_cost":energy,"costs_x":true,"instance_id":12,"upgrade_level":0,
+            "playable":true,"valid_target_indices":[]
+        }]);
+        let obs = native_current::sanitize(&raw).unwrap();
+        let rm = engine::reconstruct(&obs).unwrap();
+        let (_, actions) = engine::checked_actions(&obs, &rm).unwrap();
+        assert_eq!(actions.len(), 2);
+        let mut cs = rm.combat.unwrap();
+        let _ = sts2_core::combat_loop::play_card(&mut cs, 0, None);
+        assert_eq!(cs.player.energy, 0);
+        raw["hand"][0]["effective_cost"] = json!(energy + 1);
+        let obs = native_current::sanitize(&raw).unwrap();
+        let rm = engine::reconstruct(&obs).unwrap();
+        assert_eq!(
+            engine::checked_actions(&obs, &rm).unwrap_err().code,
+            "action_coverage"
+        );
+    }
+}
+
+#[test]
+fn native_current_checks_known_zero_multiattack_and_rejects_missing_damage() {
+    let _scope = sts2_e2e::build::Scope::enter(model::BUILD);
+    let mut raw = native_board();
+    raw["encounter_id"] = json!("PHROG_PARASITE_ELITE");
+    raw["room_type"] = json!("Elite");
+    raw["current_room"] = json!("Elite");
+    raw["enemies"] = json!([{
+        "id":"PHROG_PARASITE","name":"Phrog Parasite","combat_id":1,"hp":47,"max_hp":64,
+        "block":0,"is_alive":true,"is_hittable":true,"current_move":"LASH_MOVE",
+        "move_history":["INFECT_MOVE"],"completed_move_flags":{"performed":false,"performed_first_move":true},
+        "intents":[{"kind":"MultiAttackIntent","intent_type":"Attack","damage":0,"hits":4,"total_damage":0}],
+        "powers":[{"id":"INFESTED_POWER","name":"Infested","amount":4},
+            {"id":"STRENGTH_POWER","name":"Strength","amount":-9},
+            {"id":"DARK_SHACKLES_POWER","name":"Dark Shackles","amount":9}]
+    }]);
+    for card in raw["hand"].as_array_mut().unwrap() {
+        card["valid_target_indices"] = json!([0]);
+    }
+    let obs = native_current::sanitize(&raw).unwrap();
+    let rm = engine::reconstruct(&obs).unwrap();
+    let (_, actions) = engine::checked_actions(&obs, &rm).unwrap();
+    assert_eq!(actions.len(), 3);
+    raw["enemies"][0]["intents"][0]["total_damage"] = json!(4);
+    assert_eq!(
+        native_current::sanitize(&raw).err().unwrap().code,
+        "native_current_intent"
+    );
+    raw["enemies"][0]["intents"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("damage");
+    assert!(native_current::sanitize(&raw).is_err());
+}
+
+fn native_pael_board(counter: i32) -> Value {
+    let mut raw = native_board();
+    raw["run_state"]["relics"] = json!([{
+        "id":"PAELS_LEGION","name":"Pael's Legion","counter":(counter > 0).then_some(counter),
+        "status":if counter == 0 {"active"} else {"normal"}
+    }]);
+    raw["pets"] = json!([{
+        "id":"PAELS_LEGION","name":"Pael's Legion","combat_id":94,"hp":9999,"max_hp":9999,
+        "block":0,"is_alive":true,"is_hittable":true,"powers":[],"intents":[],"move_history":[]
+    }]);
+    raw["hand"].as_array_mut().unwrap().push(json!({
+        "id":"DEFEND_IRONCLAD","name":"Defend","type":"Skill","target_type":"Self","base_cost":1,
+        "cost":1,"effective_cost":1,"costs_x":false,"instance_id":102,"upgrade_level":0,
+        "playable":true,"valid_target_indices":[]
+    }));
+    raw
+}
+
+#[test]
+fn native_current_pael_requires_matching_relic_and_settled_pet() {
+    let _scope = sts2_e2e::build::Scope::enter(model::BUILD);
+    for (field, value) in [
+        ("/pets/0/id", json!("BYRDPIP")),
+        ("/pets/0/hp", json!(1)),
+        ("/pets/0/combat_id", json!(91)),
+        ("/run_state/relics/0/counter", json!(3)),
+        ("/run_state/relics/0/status", json!("disabled")),
+    ] {
+        let mut raw = native_pael_board(2);
+        *raw.pointer_mut(field).unwrap() = value;
+        let obs = native_current::sanitize(&raw).unwrap();
+        assert_eq!(
+            engine::reconstruct(&obs).err().unwrap().code,
+            "native_current_pet"
+        );
+    }
+    let mut raw = native_pael_board(2);
+    let unknown = json!({"id":"BYRDPIP","name":"Byrdpip","combat_id":95});
+    raw["pets"].as_array_mut().unwrap().push(unknown);
+    let obs = native_current::sanitize(&raw).unwrap();
+    assert_eq!(
+        engine::reconstruct(&obs).err().unwrap().code,
+        "native_current_board_warning"
+    );
+    raw["play_pile"] =
+        json!({"count":1,"cards":[card("DEFEND_IRONCLAD","Defend","Skill",1,"Self")]});
+    assert_eq!(
+        native_current::sanitize(&raw).err().unwrap().code,
+        "native_current_unsettled"
+    );
+}
+
+#[test]
+#[ignore = "requires official Instinct weights"]
+fn native_current_pael_model_smoke_matches_native_spawn_and_combat() {
+    use sts2_core::{
+        MonsterKind, RelicKind, Side,
+        combat_loop::{end_turn_dispatch, play_card},
+        relic_effects::{dispatch_after_side_turn_start, dispatch_before_combat_start},
+    };
+    let _scope = sts2_e2e::build::Scope::enter(model::BUILD);
+    let net = model::load(&model::default_weights()).unwrap();
+    for cooldown in 0..=2 {
+        let obs = native_current::sanitize(&native_pael_board(cooldown)).unwrap();
+        let mut imported = engine::reconstruct(&obs).unwrap();
+        let mut reference = engine::reconstruct(&obs).unwrap();
+        let cs = reference.combat.as_mut().unwrap();
+        // Run the pinned simulator's own summon hook in the same arena.
+        assert_eq!(
+            cs.creatures.pop().unwrap().species,
+            Some(MonsterKind::PaelsLegion)
+        );
+        let _ = dispatch_before_combat_start(cs);
+        cs.relics
+            .iter_mut()
+            .find(|r| r.kind == RelicKind::PaelsLegion)
+            .unwrap()
+            .counter = cooldown;
+        let candidate = imported.combat.as_ref().unwrap();
+        assert_eq!(candidate.creatures.last(), cs.creatures.last());
+        assert_eq!(candidate.enemy_uids, cs.enemy_uids);
+        assert!(candidate.player.pet_uid.is_none());
+        let policy = |rm: &mut sts2_core::run_manager::RunManager| {
+            let (rows, actions) = engine::checked_actions(&obs, rm).unwrap();
+            let decision = engine::checked_decision(&obs, rm, &rows).unwrap();
+            let tokens = model::observed_combat_row(&net, &decision, rm).unwrap();
+            let (logits, _) = model::forward(&net, &decision, &tokens).unwrap();
+            (actions, decision.classes, decision.members, tokens, logits)
+        };
+        let (actions, classes, members, tokens, logits) = policy(&mut imported);
+        assert_eq!(actions.len(), 6);
+        assert!(actions.iter().any(|a| a["action"]["kind"] == "end_turn"));
+        assert!(
+            !actions
+                .iter()
+                .any(|a| a["action"]["target"]["combat_id"] == 94)
+        );
+        let (other_actions, other_classes, other_members, other_tokens, other_logits) =
+            policy(&mut reference);
+        assert_eq!(actions, other_actions);
+        assert_eq!(classes, other_classes);
+        assert_eq!(members, other_members);
+        assert!(tokens == other_tokens);
+        assert_eq!(logits, other_logits);
+        let a = imported.combat.as_mut().unwrap();
+        let b = reference.combat.as_mut().unwrap();
+        let _ = play_card(a, 2, None);
+        let _ = play_card(b, 2, None);
+        assert_eq!(a.player.block, if cooldown == 0 { 10 } else { 5 });
+        assert_eq!(a.player.block, b.player.block);
+        let _ = end_turn_dispatch(a);
+        let _ = end_turn_dispatch(b);
+        let _ = dispatch_after_side_turn_start(a, Side::Player);
+        let _ = dispatch_after_side_turn_start(b, Side::Player);
+        assert_eq!(a.creatures.last(), b.creatures.last());
+        assert_eq!(a.relics, b.relics);
+        assert_eq!(
+            sts2_wire::emit::legal_actions(a),
+            sts2_wire::emit::legal_actions(b)
+        );
+    }
+}
+
+#[test]
 #[ignore = "requires official Instinct weights"]
 fn native_current_model_smoke_actions_tokens_and_logits_ignore_each_future_source() {
     use sts2_e2e::build::Scope;

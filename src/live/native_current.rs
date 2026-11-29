@@ -3,7 +3,9 @@ use std::{collections::BTreeSet, sync::OnceLock};
 
 use serde_json::{Map, Value, json};
 use sts2_advisor::{board, combat_mirror, instinct_combat, instinct_screens::norm_id};
-use sts2_core::{CombatState, cards::EnchantmentId, run_manager::RunManager};
+use sts2_core::{
+    CombatState, MonsterKind, RelicKind, cards::EnchantmentId, run_manager::RunManager,
+};
 use sts2_e2e::snapshot::{engine_counter, engine_counter_unshown};
 
 use super::{
@@ -218,6 +220,17 @@ fn verify_board(b: &Value) -> Result<()> {
         number(enemy, "block", 100_000)?;
         for intent in list(enemy, "intents", 8)? {
             observation::intent(intent)?;
+            if let (Some(damage), Some(hits), Some(total)) = (
+                intent["damage"].as_i64(),
+                intent["hits"].as_i64(),
+                intent["total_damage"].as_i64(),
+            ) && damage * hits != total
+            {
+                return Err(fail(
+                    "native_current_intent",
+                    "Attack amount and total disagree",
+                ));
+            }
         }
         verify_powers(enemy)?;
     }
@@ -273,8 +286,78 @@ fn restore_potion_slots(board: &Value, fight: &mut CombatState) -> Result<()> {
     Ok(())
 }
 
+/// Split this pet between the upstream board translator and the native
+/// creature arena. The observation retains the whole game-side pet.
+fn translate_paels_legion(board: &mut Value) -> Result<Option<(i32, i32)>> {
+    let invalid = || {
+        fail(
+            "native_current_pet",
+            "Pael's Legion lacks a matching settled pet or cooldown",
+        )
+    };
+    let mut pets = list(board, "pets", 32)?
+        .iter()
+        .enumerate()
+        .filter(|(_, pet)| observation::monster_kind(pet) == Some(MonsterKind::PaelsLegion));
+    let pet = pets.next();
+    let mut relics = list(&board["run_state"], "relics", 128)?
+        .iter()
+        .enumerate()
+        .filter(|(_, relic)| relics::id(relic) == Some(sts2_core::RelicId::PaelsLegion));
+    let relic = relics.next();
+    if pets.next().is_some() || relics.next().is_some() {
+        return Err(invalid());
+    }
+    let (pet_index, pet, relic_index, relic) = match (pet, relic) {
+        (None, None) => return Ok(None),
+        (Some((i, pet)), Some((j, relic))) => (i, pet, j, relic),
+        _ => return Err(invalid()),
+    };
+    let id = number(pet, "combat_id", u32::MAX.into())?;
+    let max_hp = number(pet, "max_hp", 100_000)?;
+    // The pinned core's display pet has full HP, no block, powers or moves.
+    // Reject a different state rather than approximating it with summon_pet.
+    if max_hp == 0
+        || pet["hp"] != max_hp
+        || pet["is_alive"] != true
+        || pet["is_hittable"] != true
+        || pet["block"] != 0
+        || !list(pet, "powers", 64)?.is_empty()
+        || !list(pet, "intents", 8)?.is_empty()
+        || !list(pet, "move_history", 1024)?.is_empty()
+        || list(board, "enemies", 32)?
+            .iter()
+            .any(|enemy| enemy["combat_id"] == id)
+        || relic["is_melted"] == true
+        || relic["is_wax"] == true
+    {
+        return Err(invalid());
+    }
+    // On a settled frame the active status with a hidden counter is the
+    // armed state. Pending doubles are excluded by the play-pile gate.
+    let max_cooldown = i64::from(sts2_content::relics::shop_event::PAELS_LEGION_TURNS);
+    let counter = match (relic["status"].as_str(), &relic["counter"]) {
+        (Some("active"), value) if value.is_null() || value == &json!(0) => 0,
+        (Some("normal"), value)
+            if value
+                .as_i64()
+                .is_some_and(|n| (1..=max_cooldown).contains(&n)) =>
+        {
+            value.as_i64().unwrap() as i32
+        }
+        _ => return Err(invalid()),
+    };
+    board["run_state"]["relics"][relic_index]["counter"] = json!(counter);
+    board["pets"]
+        .as_array_mut()
+        .expect("checked pet list")
+        .remove(pet_index);
+    Ok(Some((max_hp as i32, counter)))
+}
+
 pub(super) fn reconstruct(board: &Value, rm: &mut RunManager) -> Result<()> {
     let mut current = board.clone();
+    let paels_legion = translate_paels_legion(&mut current)?;
     let relics = current["run_state"]["relics"]
         .as_array_mut()
         .expect("admitted relics");
@@ -328,13 +411,43 @@ pub(super) fn reconstruct(board: &Value, rm: &mut RunManager) -> Result<()> {
     }
     let mirror = combat_mirror::build_state(&wire)
         .map_err(|e| fail("native_current_mirror", e.to_string()))?;
-    if !mirror.intent_damage_known {
+    // The pinned wire parser uses zero as its missing-damage sentinel.
+    // verify_board required an explicit amount and hit count for every attack.
+    // The final telegraph check below still proves the engine displays that zero.
+    let observed_zero = list(board, "enemies", 32)?.iter().any(|enemy| {
+        enemy["intents"].as_array().is_some_and(|intents| {
+            intents.iter().any(|intent| {
+                matches!(
+                    norm_id(&intent["intent_type"]).as_str(),
+                    "ATTACK" | "DEATHBLOW"
+                ) && intent["damage"] == 0
+            })
+        })
+    });
+    if !mirror.intent_damage_known && !observed_zero {
         return Err(fail(
             "native_current_intent",
             "The game did not provide all current attack damage",
         ));
     }
     let mut fight = mirror.state;
+    if let Some((hp, counter)) = paels_legion {
+        if !fight
+            .relics
+            .iter()
+            .any(|r| r.kind == RelicKind::PaelsLegion && r.counter == counter && !r.is_melted)
+        {
+            return Err(fail(
+                "native_current_pet",
+                "The native relic cooldown did not survive translation",
+            ));
+        }
+        fight.summon_pet(MonsterKind::PaelsLegion, hp);
+        fight
+            .assert_invariants()
+            .map_err(|why| fail("native_current_pet", why))?;
+        current["pets"] = board["pets"].clone();
+    }
     restore_potion_slots(board, &mut fight)?;
     fight.run_rng = rm.run_state.rng.clone();
     fight.enemy_side_capture = None;

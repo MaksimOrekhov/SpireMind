@@ -57,6 +57,7 @@ struct Latest {
     hud_enabled: bool,
     hud_result: Option<Value>,
     observation_blocked: bool,
+    hud_receive_tick: Option<i64>,
 }
 
 impl Latest {
@@ -343,6 +344,10 @@ impl Live {
                 json!(now.duration_since(received).as_secs_f64() * 1000.0);
             if latest.hud_enabled {
                 latest.hud_result = hud::result(latest.position.unwrap(), &result);
+                if let Some((frame, tick)) = latest.hud_result.as_mut().zip(latest.hud_receive_tick)
+                {
+                    frame["received_qpc"] = json!(tick);
+                }
             }
             self.terminal.emit(&result);
             latest.display = true;
@@ -371,11 +376,12 @@ impl Live {
         false
     }
 
-    fn begin(&self, p: Position, t: Instant, hud_enabled: bool) {
+    fn begin(&self, p: Position, t: Instant, hud_enabled: bool, hud_receive_tick: Option<i64>) {
         let mut l = self.latest.lock().unwrap();
         let previous = l.position.filter(|_| l.display);
         l.new_position(p, t);
         l.hud_enabled = hud_enabled;
+        l.hud_receive_tick = hud_receive_tick;
         if previous.is_some() {
             self.terminal.emit(&json!({"schema_version":1,"status":"stale","reason":"new_observation","position":previous}));
         }
@@ -431,6 +437,7 @@ impl Live {
                 Receive::Idle => continue,
                 Receive::Eof => return Ok(()),
                 Receive::Frame(bytes, at) => {
+                    let render_tick = hud::render_clock();
                     let raw: Value = serde_json::from_slice(&bytes)
                         .map_err(|_| observation::schema("JSONL frame"))?;
                     drop(bytes);
@@ -492,7 +499,10 @@ impl Live {
                             }
                             let hud_enabled = self.native_current
                                 && raw["capabilities"]["spiremind_hud"] == hud::VERSION;
-                            self.begin(p, at, hud_enabled);
+                            let hud_receive_tick = render_tick.filter(|_| {
+                                hud_enabled && raw["capabilities"]["spiremind_hud_metrics"] == 1
+                            });
+                            self.begin(p, at, hud_enabled, hud_receive_tick);
                             // A screen request remains in flight without this reply.
                             // The Ack has no best, options, gameplay fields or score.
                             write_line(socket, &Ack::for_position(p, hud_enabled))?;

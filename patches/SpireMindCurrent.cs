@@ -25,6 +25,8 @@ internal static class SpireMindCurrent
     internal static long HandInstance(object card) =>
         HandHandles.GetValue(card, _ => new CardHandle(Interlocked.Increment(ref _nextHandle))).Id;
 
+    internal static bool IsSettled(int? resolvingCards) => resolvingCards == 0;
+
     internal static JsonObject Combat(Dictionary<string, object> state)
     {
         var source = JsonSerializer.SerializeToNode(state)!.AsObject();

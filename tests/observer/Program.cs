@@ -62,6 +62,8 @@ var firstCard = new object();
 var secondCard = new object();
 Check(SpireMindCurrent.HandInstance(firstCard) == SpireMindCurrent.HandInstance(firstCard), "same card instance");
 Check(SpireMindCurrent.HandInstance(firstCard) != SpireMindCurrent.HandInstance(secondCard), "different card instances");
+Check(SpireMindCurrent.IsSettled(0), "empty play pile is settled");
+Check(!SpireMindCurrent.IsSettled(1) && !SpireMindCurrent.IsSettled(null), "resolving or unobserved play pile cannot request or confirm advice");
 string admitted = frameA.ToJsonString();
 foreach (string forbidden in new[] { "hidden", "rng", "uid", "stable_idx", "pinned_top", "future_result", "forced_next", "forecast" })
     Check(!admitted.Contains(forbidden), $"native frame excludes {forbidden}");

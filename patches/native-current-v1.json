@@ -8,7 +8,7 @@
     "available_actions": ["s"], "round": "i", "room_type": "s", "encounter_id": "s",
     "allies": ["empty"], "orbs": ["orb"], "orb_capacity": "i", "pets": ["enemy"]
   },
-  "caps": { "spiremind_lease": "i", "spiremind_power_visibility": "i", "spiremind_native_current": "i", "spiremind_hud": "i" },
+  "caps": { "spiremind_lease": "i", "spiremind_power_visibility": "i", "spiremind_native_current": "i", "spiremind_hud": "i", "spiremind_hud_metrics": "i" },
   "run": {
     "gold": "i", "hp": "i", "max_hp": "i", "potions": ["potion"], "potion_slot_count": "i",
     "relics": ["relic"], "master_deck": ["card"], "ascension": "i", "game_mode": "s",

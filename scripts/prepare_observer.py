@@ -41,6 +41,10 @@ def prepare(output, native_current, hud=False):
             patch = ROOT / "patches/spire-mentor-hud.patch"
             subprocess.run(["git", "apply", "--check", str(patch)], cwd=source, env=env, check=True)
             subprocess.run(["git", "apply", str(patch)], cwd=source, env=env, check=True)
+        if native_current:
+            patch = ROOT / "patches/spire-mentor-settled.patch"
+            subprocess.run(["git", "apply", "--check", str(patch)], cwd=source, env=env, check=True)
+            subprocess.run(["git", "apply", str(patch)], cwd=source, env=env, check=True)
         for name in ("SpireMindHud.cs", "SpireMindHudProtocol.cs"):
             if hud:
                 (mod / name).write_bytes((ROOT / "patches" / name).read_bytes())

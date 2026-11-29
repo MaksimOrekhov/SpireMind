@@ -9,6 +9,7 @@ using MegaCrit.Sts2.Core.Helpers;
 using MegaCrit.Sts2.Core.Nodes.Screens.Map;
 using MegaCrit.Sts2.Core.Runs;
 using System.Globalization;
+using Stopwatch = System.Diagnostics.Stopwatch;
 
 namespace SpireMentor;
 
@@ -22,6 +23,18 @@ internal sealed partial class SimAdvisor
     private bool _hudHidden;
     private bool _hudDirty = true;
     private bool _hudConnected;
+    private HudDelivery? _hudAwaitingDraw;
+    private HudDelivery? _hudMeasuredDraw;
+    private HudFrameSample? _hudFrameSample;
+
+    private sealed class HudFrameSample(HudDelivery delivery, bool hidden)
+    {
+        public HudDelivery Delivery { get; } = delivery;
+        public bool Hidden { get; } = hidden;
+        public long Started = Stopwatch.GetTimestamp();
+        public long Last;
+        public readonly List<double> Intervals = new(480);
+    }
 
     // Socket thread: one immutable frame, no nodes, game models or main-thread work queue.
     internal void ReceiveSpireMindHud(long connection, SpireMindHudPacket packet)
@@ -44,12 +57,17 @@ internal sealed partial class SimAdvisor
         _hudHidden = !_hudHidden;
         _hudDirty = true;
         SimHud.Instance.ClearSpireMindHud();
+        _hudFrameSample = _hudCurrent is { Packet.Status: "ok" or "forced" } current
+            ? new HudFrameSample(current, _hudHidden) : null;
     }
 
     private void RetireSpireMindHud()
     {
         _hudLease = null;
         _hudCurrent = null;
+        _hudAwaitingDraw = null;
+        _hudMeasuredDraw = null;
+        _hudFrameSample = null;
         _hudDirty = true;
         SimHud.Instance.ClearSpireMindHud();
     }
@@ -104,6 +122,8 @@ internal sealed partial class SimAdvisor
                         SimHud.Instance.DrawSpireMindHud(delivery.Packet, player, decision))
                     {
                         _hudDirty = false;
+                        if (delivery.Packet.ReceivedQpc != null && !ReferenceEquals(delivery, _hudMeasuredDraw))
+                            _hudAwaitingDraw = delivery;
                         return;
                     }
                     _hudCurrent = null;
@@ -124,6 +144,44 @@ internal sealed partial class SimAdvisor
             RetireSpireMindHud();
             Logger.Log($"[SpireMind] HUD frame discarded: {ex.Message}");
         }
+    }
+
+    // Godot signals this after updating all viewports, not when the Label is queued.
+    private void RecordSpireMindDraw()
+    {
+        long now = Stopwatch.GetTimestamp();
+        if (_hudAwaitingDraw is { } draw)
+        {
+            _hudAwaitingDraw = null;
+            if (!_hudHidden && ReferenceEquals(draw, _hudCurrent) &&
+                draw.Packet.ReceivedQpc is long start && now >= start)
+            {
+                _hudMeasuredDraw = draw;
+                double latency = (now - start) * 1000.0 / Stopwatch.Frequency;
+                Logger.Log(FormattableString.Invariant(
+                    $"[SpireMind] hud_drawn state={draw.Packet.StateId} context={draw.Packet.Context} receive_to_render_ms={latency:F3}"));
+            }
+        }
+        if (_hudFrameSample is not { } sample)
+            return;
+        if (!ReferenceEquals(sample.Delivery, _hudCurrent) || sample.Hidden != _hudHidden)
+        {
+            _hudFrameSample = null;
+            return;
+        }
+        if (sample.Last != 0)
+            sample.Intervals.Add((now - sample.Last) * 1000.0 / Stopwatch.Frequency);
+        sample.Last = now;
+        if (now - sample.Started < 5 * Stopwatch.Frequency && sample.Intervals.Count < 2400)
+            return;
+        _hudFrameSample = null;
+        if (sample.Intervals.Count < 10)
+            return;
+        double fps = 1000.0 / sample.Intervals.Average();
+        sample.Intervals.Sort();
+        double p95 = sample.Intervals[(int)Math.Ceiling(sample.Intervals.Count * 0.95) - 1];
+        Logger.Log(FormattableString.Invariant(
+            $"[SpireMind] hud_frame_sample state={sample.Delivery.Packet.StateId} visibility={(sample.Hidden ? "hidden" : "shown")} frames={sample.Intervals.Count} fps={fps:F2} p95_ms={p95:F3}"));
     }
 
     private bool HudMatches(HudDelivery delivery, long connection) =>

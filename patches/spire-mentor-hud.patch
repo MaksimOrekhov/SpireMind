@@ -118,16 +118,19 @@
  {
      public static readonly SimAdvisor Instance = new();
 
-@@ -568,6 +568,8 @@
+@@ -568,6 +568,11 @@
          cm.History.Changed += OnHistoryChanged;
          ActiveScreenContext.Instance.Updated += OnScreenUpdated;
          StartScreenPoll();
 +        if (SpireMindCurrentSchema.HudEnabled && Engine.GetMainLoop() is SceneTree tree)
++        {
 +            tree.ProcessFrame += TickSpireMindHud;
++            RenderingServer.FramePostDraw += RecordSpireMindDraw;
++        }
          _subscribed = true;
          Logger.Log("[SimAdvisor] Observation hooks installed.");
      }
-@@ -1545,6 +1547,7 @@
+@@ -1545,6 +1550,7 @@
              SimActionLog.Note(L10n.T("Auto-play off — run over"));
          }
 
@@ -135,7 +138,7 @@
          if (screen.Local)
          {
              DropInflight();
-@@ -1743,6 +1746,7 @@
+@@ -1743,6 +1749,7 @@
                  : -1;
 
              bool observes = SpireMindLease.OptedIn(root);
@@ -143,7 +146,7 @@
              SimAdvice advice = root.TryGetProperty("advice", out JsonElement adviceEl)
                  ? SimAdvice.Parse(adviceEl)
                  : new SimAdvice();
-@@ -1792,6 +1796,7 @@
+@@ -1792,6 +1799,7 @@
                      RetireObserver();
                      _observerLease = new SpireMindLease(_inflightObserverConnection, requestId,
                          stateId, _positionEpoch, forScreen, _inflightObserverKey);
@@ -151,7 +154,7 @@
                      ConfirmObserver(SimScreenAdvice.Describe());
                  }
                  _inflightRequestId = null;
-@@ -1815,6 +1820,8 @@
+@@ -1815,6 +1823,8 @@
                          SimChoiceCapture.OnAdviceShown(forScreen, forSignature, requestId, forStateId);
                      }
                  }
@@ -160,7 +163,7 @@
 
                  _lastBestLabel = advice.Options.FirstOrDefault(o => o.IsBest)?.Label
                                   ?? advice.Options.FirstOrDefault()?.Label;
-@@ -1944,6 +1951,7 @@
+@@ -1944,6 +1954,7 @@
      /// (hotkeys arrive via NHotkeyManager's CallDeferred).</summary>
      public void ExecuteBestOnce()
      {
@@ -168,7 +171,7 @@
          try
          {
              if (SimRuntime.Mode != SimMode.Advisor)
-@@ -2344,6 +2352,7 @@
+@@ -2344,6 +2355,7 @@
      /// </summary>
      private void ExecuteScreenChoice(SimBestAction best)
      {
@@ -176,7 +179,7 @@
          SimScreenDecision? screen = _lastScreen;
          _lastBest = null; // consume: never double-fire the same advice
 
-@@ -2602,6 +2611,7 @@
+@@ -2602,6 +2614,7 @@
      /// executed automatically until toggled off / mode leaves Advisor.</summary>
      public void ToggleAutoPlay()
      {
@@ -184,7 +187,7 @@
          SetAutoPlay(!_autoPlay);
          Logger.Log($"[SimAdvisor] Auto-play {(_autoPlay ? "ON (F7 to stop)" : "off")}");
          SimActionLog.Note(_autoPlay ? L10n.T("Auto-play ON (F7 to stop)") : L10n.T("Auto-play off"));
-@@ -2632,6 +2642,7 @@
+@@ -2632,6 +2645,7 @@
      /// Disarming immediately restores human-speed animation.</summary>
      private void SetAutoPlay(bool value)
      {
@@ -192,7 +195,7 @@
          _autoPlay = value;
          _autoPlayGeneration++;
          SimRuntime.AdvisorAutoplayArmed = value;
-@@ -2665,6 +2676,7 @@
+@@ -2665,6 +2679,7 @@
      /// </summary>
      public void ToggleAutobattle()
      {
@@ -200,7 +203,7 @@
          if (_autobattle)
          {
              SetAutoPlay(false);
-@@ -2888,6 +2900,7 @@
+@@ -2888,6 +2903,7 @@
 
      private void ScheduleAutoPlay(int extraMs = 0)
      {
@@ -208,16 +211,16 @@
          try
          {
              if (Engine.GetMainLoop() is not SceneTree tree)
-@@ -3200,7 +3213,7 @@
+@@ -3200,7 +3216,7 @@
      /// advice_request (PROTOCOL.md section 5): coach 2 = chips plus the v5.1
      /// recap / autopsy records.</summary>
      private static Dictionary<string, object> ModCapabilities() =>
 -        new() { ["coach"] = 2, ["spiremind_lease"] = 1, ["spiremind_power_visibility"] = 1, ["spiremind_card_status"] = 1, ["spiremind_potion_targets"] = 1, ["spiremind_relic_witness"] = 1, ["spiremind_power_tooltip"] = 1, ["spiremind_native_current"] = SpireMindCurrentSchema.Enabled ? SpireMindCurrent.Version : 0 };
-+        new() { ["spiremind_hud"] = SpireMindHudPacket.WireVersion, ["coach"] = 2, ["spiremind_lease"] = 1, ["spiremind_power_visibility"] = 1, ["spiremind_card_status"] = 1, ["spiremind_potion_targets"] = 1, ["spiremind_relic_witness"] = 1, ["spiremind_power_tooltip"] = 1, ["spiremind_native_current"] = SpireMindCurrentSchema.Enabled ? SpireMindCurrent.Version : 0 };
++        new() { ["spiremind_hud"] = SpireMindHudPacket.WireVersion, ["spiremind_hud_metrics"] = 1, ["coach"] = 2, ["spiremind_lease"] = 1, ["spiremind_power_visibility"] = 1, ["spiremind_card_status"] = 1, ["spiremind_potion_targets"] = 1, ["spiremind_relic_witness"] = 1, ["spiremind_power_tooltip"] = 1, ["spiremind_native_current"] = SpireMindCurrentSchema.Enabled ? SpireMindCurrent.Version : 0 };
 
      private static string? ObserverKey(SimScreenDecision screen)
      {
-@@ -3256,7 +3269,10 @@
+@@ -3256,7 +3272,10 @@
          BridgeServer bridge = BridgeServer.Instance;
          string? frame = lease.Confirm(bridge.ClientGeneration, _positionEpoch, visibleScreen, key);
          if (frame != null)
@@ -228,7 +231,7 @@
          else
          {
              RetireObserver();
-@@ -3291,6 +3307,7 @@
+@@ -3291,6 +3310,7 @@
          if (_observerLease is not { } lease)
              return;
          _observerLease = null;
@@ -236,7 +239,7 @@
          BridgeServer.Instance.SendObserverState(lease.Connection, lease.Withdraw());
      }
 
-@@ -3575,6 +3592,7 @@
+@@ -3575,6 +3595,7 @@
      /// here, so the end-turn capture never reports it as the human's.</summary>
      internal static void EndTurnAsAi(Player player)
      {

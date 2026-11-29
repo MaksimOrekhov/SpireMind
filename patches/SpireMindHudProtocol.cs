@@ -27,7 +27,7 @@ internal sealed record SpireMindSuggestion(
 internal sealed record SpireMindHudPacket(
     string Action, int Version, string RequestId, long StateId, string Status,
     string? Context, SpireMindSuggestion[]? Suggestions, double? ReceiveToResultMs,
-    double? ForwardMs, string? Reason)
+    double? ForwardMs, string? Reason, long? ReceivedQpc)
 {
     internal const int WireVersion = 1;
     private static readonly JsonSerializerOptions Wire = new()
@@ -77,7 +77,7 @@ internal sealed record SpireMindHudPacket(
                 return packet.Suggestions == null ? packet : null;
             if (packet.Context is not ("combat" or "card_reward" or "map") ||
                 packet.ReceiveToResultMs is not >= 0 || packet.ForwardMs is < 0 ||
-                packet.Suggestions == null)
+                packet.Suggestions == null || packet.ReceivedQpc is <= 0)
                 return null;
             return packet.Status switch
             {
