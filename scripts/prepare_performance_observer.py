@@ -46,9 +46,10 @@ def instrument(output):
             """using var profile = SpireMindProfile.Measure("hud_tick");
         if (SpireMindProfile.Tick(_hudCurrent?.Packet.StateId, _hudConnected))
             _hudDirty = true;""")
-    replace("SpireMindHud", "if (_hudHidden || run == null", "if (_hudHidden || SpireMindProfile.Hidden || run == null")
-    replace("SpireMindHud", "long now = Stopwatch.GetTimestamp();",
-            "SpireMindProfile.Frame();\n        long now = Stopwatch.GetTimestamp();")
+    replace("SpireMindHud", "if (_hudHidden)\n                return;",
+            "if (_hudHidden || SpireMindProfile.Hidden)\n            {\n                SimHud.Instance.ClearSpireMindHud();\n                return;\n            }")
+    replace("SpireMindHud", "private void RecordSpireMindDraw()\n    {",
+            "private void RecordSpireMindDraw()\n    {\n        SpireMindProfile.Frame();")
     replace("SpireMindHud", "if (row.MapPoint != null)", "if (SpireMindProfile.Highlights && row.MapPoint != null)")
     replace("SpireMindHud", "if (rows.Count > 0 && rows[0].Mark is { } best)",
             "if (SpireMindProfile.Highlights && rows.Count > 0 && rows[0].Mark is { } best)")

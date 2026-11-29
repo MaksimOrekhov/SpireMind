@@ -78,13 +78,15 @@ internal sealed partial class SimAdvisor
         {
             var bridge = BridgeServer.Instance;
             long connection = bridge.ClientGeneration;
-            bool connected = bridge.IsClientConnected;
+            bool connected = connection != 0;
             if (connected != _hudConnected)
             {
                 _hudConnected = connected;
                 _hudDirty = true;
             }
-            var pending = Interlocked.Exchange(ref _hudPending, null);
+            var pending = Volatile.Read(ref _hudPending) != null
+                ? Interlocked.Exchange(ref _hudPending, null)
+                : null;
             if (pending != null && HudMatches(pending, connection))
             {
                 if (pending.Packet.Status == "clear")
@@ -95,9 +97,13 @@ internal sealed partial class SimAdvisor
                     _hudDirty = true;
                 }
             }
+            if (!_hudDirty && _hudCurrent == null)
+                return;
+            if (_hudHidden)
+                return;
             RunState? run = RunManager.Instance.DebugOnlyGetState();
             Player? player = LocalContext.GetMe(run);
-            if (_hudHidden || run == null || player == null || SimMp.PlayerCount != 1 ||
+            if (run == null || player == null || SimMp.PlayerCount != 1 ||
                 SimRuntime.Mode != SimMode.Advisor || Engine.GetMainLoop() is not SceneTree { Paused: false })
             {
                 SimHud.Instance.ClearSpireMindHud();
@@ -149,6 +155,8 @@ internal sealed partial class SimAdvisor
     // Godot signals this after updating all viewports, not when the Label is queued.
     private void RecordSpireMindDraw()
     {
+        if (_hudAwaitingDraw == null && _hudFrameSample == null)
+            return;
         long now = Stopwatch.GetTimestamp();
         if (_hudAwaitingDraw is { } draw)
         {
@@ -167,6 +175,12 @@ internal sealed partial class SimAdvisor
         if (!ReferenceEquals(sample.Delivery, _hudCurrent) || sample.Hidden != _hudHidden)
         {
             _hudFrameSample = null;
+            return;
+        }
+        if (!DisplayServer.WindowIsFocused())
+        {
+            _hudFrameSample = null;
+            Logger.Log("[SpireMind] HUD frame sample excluded after focus loss.");
             return;
         }
         if (sample.Last != 0)
@@ -204,6 +218,8 @@ internal sealed partial class SimAdvisor
 internal sealed partial class SimHud
 {
     private bool _spireMindPainted;
+    private readonly List<Label> _spireMindLines = new(5);
+    private int _spireMindLineCount;
     private static readonly Color SpireMindGold = new(1f, 0.87f, 0.51f);
     private static readonly Color SpireMindMuted = new(0.75f, 0.82f, 0.88f);
 
@@ -217,7 +233,13 @@ internal sealed partial class SimHud
         _spireMindPainted = false;
         if (_advicePanel is { } panel && GodotObject.IsInstanceValid(panel))
             panel.Visible = false;
-        ClearAdvicePanelRows();
+        for (int i = 0; i < _spireMindLineCount; i++)
+        {
+            Label line = _spireMindLines[i];
+            if (GodotObject.IsInstanceValid(line))
+                line.Visible = false;
+        }
+        _spireMindLineCount = 0;
         ClearMapMarkers();
         SimHighlights.Instance.Clear();
     }
@@ -240,10 +262,11 @@ internal sealed partial class SimHud
         ClearSpireMindHud();
         if (!EnsureLayer())
             return false;
+        var mapPoints = decision?.Screen is NMapScreen map ? UiHelper.FindAll<NMapPoint>(map) : null;
         var rows = new List<(string Label, Mark? Mark, Control? MapPoint, double? Probability)>();
         foreach (var item in packet.Suggestions!)
         {
-            if (!TrySpireMindRow(item, player, decision, out string label, out Mark? mark, out Control? mapPoint))
+            if (!TrySpireMindRow(item, player, decision, mapPoints, out string label, out Mark? mark, out Control? mapPoint))
                 return false;
             rows.Add((label, mark, mapPoint, item.PolicyProbability));
         }
@@ -279,17 +302,29 @@ internal sealed partial class SimHud
 
     private void AddSpireMindLine(string text, Color color, int size = 16)
     {
-        Label line = SmallLabel(text, color);
+        int index = _spireMindLineCount++;
+        Label? line = index < _spireMindLines.Count ? _spireMindLines[index] : null;
+        if (line == null || !GodotObject.IsInstanceValid(line) || line.GetParent() != _adviceRows)
+        {
+            line = SmallLabel(text, color);
+            line.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
+            line.ClipText = true;
+            line.MouseFilter = Control.MouseFilterEnum.Ignore;
+            line.FocusMode = Control.FocusModeEnum.None;
+            _adviceRows!.AddChild(line);
+            if (index == _spireMindLines.Count)
+                _spireMindLines.Add(line);
+            else
+                _spireMindLines[index] = line;
+        }
+        line.Text = text;
+        line.AddThemeColorOverride("font_color", color);
         line.AddThemeFontSizeOverride("font_size", size);
-        line.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
-        line.ClipText = true;
-        line.MouseFilter = Control.MouseFilterEnum.Ignore;
-        line.FocusMode = Control.FocusModeEnum.None;
-        _adviceRows!.AddChild(line);
+        line.Visible = true;
     }
 
     private static bool TrySpireMindRow(SpireMindSuggestion item, Player player, SimScreenDecision? screen,
-        out string label, out Mark? mark, out Control? mapPoint)
+        IReadOnlyList<NMapPoint>? mapPoints, out string label, out Mark? mark, out Control? mapPoint)
     {
         label = "";
         mark = null;
@@ -348,13 +383,13 @@ internal sealed partial class SimHud
                 kind = MarkKind.Skip;
                 key = 0;
                 break;
-            case "move" when screen?.AdviceFor == "map_select" && screen.Screen is NMapScreen map:
+            case "move" when screen?.AdviceFor == "map_select" && mapPoints != null:
                 var node = SpireMindOptions(screen, "nodes").FirstOrDefault(n =>
                     Convert.ToInt32(n["row"], CultureInfo.InvariantCulture) == item.Row &&
                     Convert.ToInt32(n["col"], CultureInfo.InvariantCulture) == item.Col);
                 if (node == null)
                     return false;
-                mapPoint = UiHelper.FindAll<NMapPoint>(map).FirstOrDefault(p => GodotObject.IsInstanceValid(p) &&
+                mapPoint = mapPoints.FirstOrDefault(p => GodotObject.IsInstanceValid(p) &&
                     p.IsVisibleInTree() && p.Point.coord.row == item.Row && p.Point.coord.col == item.Col);
                 if (mapPoint == null)
                     return false;

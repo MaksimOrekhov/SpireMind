@@ -30,6 +30,7 @@ jobs:
       - run: python scripts/prepare_observer.py
       - run: python scripts/prepare_observer.py --native-current --output .local/observer-source-native
       - run: python scripts/prepare_observer.py --hud --output .local/observer-source-hud
+      - run: python scripts/prepare_performance_observer.py --output .local/observer-source-performance
       - name: Test producer lease and native projection without game assemblies
         if: runner.os == 'Windows'
         run: dotnet run --project tests/observer/ObserverTests.csproj --artifacts-path .local/observer-tests -c Release

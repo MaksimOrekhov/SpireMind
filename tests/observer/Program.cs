@@ -68,6 +68,16 @@ string admitted = frameA.ToJsonString();
 foreach (string forbidden in new[] { "hidden", "rng", "uid", "stable_idx", "pinned_top", "future_result", "forced_next", "forecast" })
     Check(!admitted.Contains(forbidden), $"native frame excludes {forbidden}");
 string key = SpireMindCurrent.Key(frameA);
+var escaped = (System.Text.Json.Nodes.JsonObject)frameA.DeepClone();
+escaped["act_name"] = "Карта <&>";
+escaped["room_type"] = null;
+var withoutCorrelation = (System.Text.Json.Nodes.JsonObject)escaped.DeepClone();
+foreach (string field in new[] { "state_id", "request_id", "capabilities" })
+    withoutCorrelation.Remove(field);
+string referenceHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+    System.Text.Encoding.UTF8.GetBytes(withoutCorrelation.ToJsonString())));
+Check(SpireMindCurrent.Key(escaped) == referenceHash, "streamed key matches canonical JSON with escaping and nulls");
+Check(escaped["request_id"]!.GetValue<string>() == "a42", "key does not mutate producer frame");
 Check(SpireMindCurrent.Key(frameB) == key, "future changes and new correlation do not alter confirmation");
 var nativeLease = new SpireMindLease(4, "a42", 42, 18, null, key);
 for (int i = 0; i < 22; i++)

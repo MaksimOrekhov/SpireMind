@@ -1,0 +1,450 @@
+--- a/spire-mentor-mod/SimAdvisor.cs
++++ b/spire-mentor-mod/SimAdvisor.cs
+@@ -623,6 +623,14 @@
+         }
+         try
+         {
++            if (SpireMindCurrentSchema.HudEnabled && !BridgeServer.Instance.IsClientConnected)
++            {
++                _observerConnection = 0;
++                _adviceDeferredNoClient = true;
++                _nativeSettlePending = false;
++                RetireObserver();
++                return;
++            }
+             SimScreenDecision? current = SimScreenAdvice.Describe();
+             if (current != null)
+                 _nativeSettlePending = false;
+@@ -643,7 +651,8 @@
+             // few ticks for its pick to land in the deck / relics / map.
+             SimChoiceCapture.OnPoll(current, changed: !unchanged);
+             // The recap / autopsy panel lives as long as its screens do.
+-            SimCoachPanel.Instance.OnScreen(current?.AdviceFor);
++            if (!SpireMindCurrentSchema.HudEnabled)
++                SimCoachPanel.Instance.OnScreen(current?.AdviceFor);
+             if (unchanged)
+             {
+                 // ... but "unchanged" must not mean "nothing to do". An advice
+@@ -737,7 +746,8 @@
+         {
+             HumanEndTurnPending = false;
+             // The player's turn in a fight: the previous fight's recap is over.
+-            SimCoachPanel.Instance.OnCombatTurn();
++            if (!SpireMindCurrentSchema.HudEnabled)
++                SimCoachPanel.Instance.OnCombatTurn();
+         }
+         _aiEndTurnQueued = false;
+         // A streak is about one position: no-move replies from an earlier
+@@ -972,7 +982,8 @@
+         }
+         try
+         {
+-            ReportNewHumanActions(advisorOn: true);
++            if (!SpireMindCurrentSchema.HudEnabled || BridgeServer.Instance.IsClientConnected)
++                ReportNewHumanActions(advisorOn: true);
+         }
+         catch (Exception ex)
+         {
+@@ -1014,6 +1025,34 @@
+     // ------------------------------------------------------------------
+     // Debounce + request
+     // ------------------------------------------------------------------
++
++    private ulong _spireMindAdviceDue;
++    private bool _spireMindAdviceTimerPending;
++
++    private void QueueSpireMindAdvice(SceneTree tree)
++    {
++        _spireMindAdviceDue = Time.GetTicksUsec() + (ulong)(DebounceSeconds * 1_000_000);
++        if (!_spireMindAdviceTimerPending)
++            ArmSpireMindAdvice(tree);
++    }
++
++    private void ArmSpireMindAdvice(SceneTree tree)
++    {
++        ulong now = Time.GetTicksUsec();
++        if (now >= _spireMindAdviceDue)
++        {
++            RequestAdviceNow();
++            return;
++        }
++        SceneTreeTimer timer = tree.CreateTimer((_spireMindAdviceDue - now) / 1_000_000.0);
++        timer.Connect(SceneTreeTimer.SignalName.Timeout, Callable.From(() =>
++        {
++            _spireMindAdviceTimerPending = false;
++            if (BridgeServer.Instance.IsClientConnected)
++                ArmSpireMindAdvice(tree);
++        }));
++        _spireMindAdviceTimerPending = true;
++    }
+
+     private void ScheduleAdvice()
+     {
+@@ -1037,10 +1076,20 @@
+             _shownPeeked = false;
+         }
+         long gen = ++_generation;
++        if (SpireMindCurrentSchema.HudEnabled && !BridgeServer.Instance.IsClientConnected)
++        {
++            _adviceDeferredNoClient = true;
++            return;
++        }
+         try
+         {
+             if (Engine.GetMainLoop() is not SceneTree tree)
+             {
++                return;
++            }
++            if (SpireMindCurrentSchema.HudEnabled)
++            {
++                QueueSpireMindAdvice(tree);
+                 return;
+             }
+             SceneTreeTimer timer = tree.CreateTimer(DebounceSeconds);
+@@ -1461,16 +1510,18 @@
+             // workbench's log panel renders for a live game, in the same shape
+             // the Rust engine emits for a simulated one. Display only; the
+             // advisor ignores it.
+-            WatchPlayerChoices();
+-            // Rows not yet handed to the bridge: given back on every way out
+-            // but a sent request, so the next one carries them (GH #989).
++            if (!SpireMindCurrentSchema.Enabled)
++                WatchPlayerChoices();
++            // Native-current never sends the upstream workbench replay log.
+             List<Dictionary<string, object?>>? combatLog = SimCombatLog.Drain();
++            if (SpireMindCurrentSchema.Enabled)
++                combatLog = null;
+             try
+             {
+-                state["combat_log"] = combatLog;
++                if (!SpireMindCurrentSchema.Enabled)
++                    state["combat_log"] = combatLog!;
+                 state["capabilities"] = ModCapabilities();
+-                // This is the same current-act graph the player can inspect
+-                // from combat. Serialize it only on requests, never on pulses.
++                // The current-act graph participates in native-current confirmation.
+                 if (runState?.CurrentMapCoord != null)
+                     state["map"] = SimStateExtractor.SerializeMapGraph(runState);
+                 AddLanguage(state);
+--- a/spire-mentor-mod/SimHighlights.cs
++++ b/spire-mentor-mod/SimHighlights.cs
+@@ -101,6 +101,11 @@
+         public Control? Node;
+
+         public float Pad;
++        public Control? Visual;
++        public Control? Anchor;
++        public NHandCardHolder? HandHolder;
++        public Transform2D LastTransform;
++        public Vector2 LastSize;
+
+         /// <summary>The copy of the game's glow (card outline or End Turn
+         /// glow), and the node it was put into.</summary>
+@@ -115,7 +120,11 @@
+
+     private CanvasLayer? _layer;
+     private readonly List<Ring> _rings = new();
+-    private bool _hooked;
++    private SceneTree? _frameTree;
++    private Panel? _spireMindFrame;
++    private Creature? _spireMindTarget;
++    private NCreature? _spireMindTargetNode;
++    private Ring? _spireMindTargetFrame;
+     private ulong _frame;
+     private readonly List<(NHandCardHolder Holder, Vector2 From, Vector2 To)> _pendingUnlift = new();
+
+@@ -167,6 +176,13 @@
+                 .Where(m => m.TargetIndex != null || m.AllyIndex != null)
+                 .OrderBy(m => m.Order ?? int.MaxValue)
+                 .FirstOrDefault(m => m.Tier != MarkTier.Alt);
++            if (SpireMindCurrentSchema.HudEnabled)
++            {
++                if (_rings.Count == 0)
++                    return;
++                if (_pinnedTarget is { } mark)
++                    _spireMindTarget = TargetOf(mark, _rings[0].Card);
++            }
+             Hook();
+             OnFrame();
+         });
+@@ -189,7 +205,10 @@
+                 }
+                 if (GodotObject.IsInstanceValid(r.Frame))
+                 {
+-                    r.Frame.QueueFreeSafely();
++                    if (SpireMindCurrentSchema.HudEnabled)
++                        r.Frame.Visible = false;
++                    else
++                        r.Frame.QueueFreeSafely();
+                 }
+                 if (r.Badge != null && GodotObject.IsInstanceValid(r.Badge))
+                 {
+@@ -198,6 +217,15 @@
+             }
+             _rings.Clear();
+             _pinnedTarget = null;
++            if (SpireMindCurrentSchema.HudEnabled)
++            {
++                if (_frameTree != null && GodotObject.IsInstanceValid(_frameTree))
++                    _frameTree.ProcessFrame -= OnGuardedFrame;
++                _frameTree = null;
++                _spireMindTarget = null;
++                _spireMindTargetNode = null;
++                HideSpireMindTarget();
++            }
+             DropReticle();
+         });
+     }
+@@ -244,6 +272,14 @@
+         }
+
+         Color color = TierColor(m.Tier);
++        if (SpireMindCurrentSchema.HudEnabled)
++        {
++            if (_spireMindFrame == null || !GodotObject.IsInstanceValid(_spireMindFrame))
++                _spireMindFrame = MakeSpireMindFrame(color, "SpireMindMark");
++            ring.Frame = _spireMindFrame;
++            ring.Pad = 4f;
++            return ring;
++        }
+         var style = new StyleBoxFlat
+         {
+             // A soft rounded glow, not a hard box: thin line, wide halo.
+@@ -338,12 +374,24 @@
+
+     private void Hook()
+     {
+-        if (_hooked || Engine.GetMainLoop() is not SceneTree tree)
+-        {
+-            return;
+-        }
+-        tree.ProcessFrame += () => Guard(OnFrame);
+-        _hooked = true;
++        if (_frameTree != null || Engine.GetMainLoop() is not SceneTree tree)
++        {
++            return;
++        }
++        tree.ProcessFrame += OnGuardedFrame;
++        _frameTree = tree;
++    }
++
++    private void OnGuardedFrame()
++    {
++        try
++        {
++            OnFrame();
++        }
++        catch (Exception ex)
++        {
++            Logger.Log($"[SimHighlights] {ex.Message}");
++        }
+     }
+
+     private string? _targetHoverFailure;
+@@ -372,13 +420,18 @@
+         {
+             return;
+         }
+-        TickTargetHover();
++        if (!SpireMindCurrentSchema.HudEnabled)
++            TickTargetHover();
+         _frame++;
+         bool visible = (SpireMindCurrentSchema.HudEnabled || SpireMentorModConfig.ShowHud) &&
+             SimRuntime.Mode != SimMode.Off && !SimUiHide.Hidden;
+-        _layer.Visible = visible;
+-
+-        NPlayerHand? handUi = NPlayerHand.Instance;
++        if (_layer.Visible != visible)
++            _layer.Visible = visible;
++        if (SpireMindCurrentSchema.HudEnabled && (!visible || _rings.Count == 0))
++            return;
++
++        NPlayerHand? handUi = !SpireMindCurrentSchema.HudEnabled || _rings[0].Card != null
++            ? NPlayerHand.Instance : null;
+         bool handAlive = handUi != null && GodotObject.IsInstanceValid(handUi);
+         foreach (Ring r in _rings)
+         {
+@@ -407,7 +460,58 @@
+             DropReticle();
+             return;
+         }
+-        UpdateReticle(handAlive ? handUi : null, visible);
++        if (SpireMindCurrentSchema.HudEnabled)
++            UpdateSpireMindTarget();
++        else
++            UpdateReticle(handAlive ? handUi : null, visible);
++    }
++
++    private Panel MakeSpireMindFrame(Color color, string name)
++    {
++        var style = new StyleBoxFlat { DrawCenter = false, BorderColor = color, AntiAliasing = false };
++        style.SetBorderWidthAll(3);
++        var panel = new Panel
++        {
++            Name = name,
++            MouseFilter = Control.MouseFilterEnum.Ignore,
++            FocusMode = Control.FocusModeEnum.None,
++            Visible = false,
++        };
++        panel.AddThemeStyleboxOverride("panel", style);
++        _layer!.AddChildSafely(panel);
++        return panel;
++    }
++
++    private void UpdateSpireMindTarget()
++    {
++        if (_spireMindTarget is not { IsAlive: true } target)
++        {
++            HideSpireMindTarget();
++            return;
++        }
++        if (_spireMindTargetNode == null || !GodotObject.IsInstanceValid(_spireMindTargetNode))
++            _spireMindTargetNode = CreatureNode(target);
++        if (_spireMindTargetNode is not { } node || !node.IsVisibleInTree() ||
++            !GodotObject.IsInstanceValid(node.Hitbox) || !node.Hitbox.IsVisibleInTree())
++        {
++            HideSpireMindTarget();
++            return;
++        }
++        if (_spireMindTargetFrame == null || !GodotObject.IsInstanceValid(_spireMindTargetFrame.Frame))
++            _spireMindTargetFrame = new Ring { Frame = MakeSpireMindFrame(TargetRed, "SpireMindTarget"), Pad = 5f };
++        SetSpireMindFrameVisibility(_spireMindTargetFrame.Frame, Place(_spireMindTargetFrame, node.Hitbox, cardBadge: false));
++    }
++
++    private void HideSpireMindTarget()
++    {
++        if (_spireMindTargetFrame is { } ring && GodotObject.IsInstanceValid(ring.Frame))
++            SetSpireMindFrameVisibility(ring.Frame, false);
++    }
++
++    private static void SetSpireMindFrameVisibility(Control frame, bool visible)
++    {
++        if (frame.Visible != visible)
++            frame.Visible = visible;
+     }
+
+     /// <summary>The cards the last advice pulled out and this one does not:
+@@ -434,6 +538,11 @@
+
+     private void PlaceRing(Ring r, NPlayerHand? handUi, bool visible)
+     {
++        if (SpireMindCurrentSchema.HudEnabled)
++        {
++            PlaceSpireMindRing(r, handUi);
++            return;
++        }
+         // A card: the hand's (by model) or a screen's (a card holder).
+         NCard? card = null;
+         if (r.Card != null)
+@@ -496,6 +605,38 @@
+         }
+
+         r.Frame.Visible = Place(r, Drawn(node), cardBadge: false);
++    }
++
++    private static void PlaceSpireMindRing(Ring ring, NPlayerHand? hand)
++    {
++        Control? anchor = ring.Node;
++        if (ring.Card != null)
++        {
++            if (ring.HandHolder == null || !GodotObject.IsInstanceValid(ring.HandHolder) ||
++                !ring.HandHolder.IsInsideTree() || ring.HandHolder.CardModel != ring.Card)
++                ring.HandHolder = hand?.GetCardHolder(ring.Card) as NHandCardHolder;
++            anchor = ring.HandHolder?.CardNode ?? hand?.GetCard(ring.Card);
++        }
++        if (anchor == null || !GodotObject.IsInstanceValid(anchor) || !anchor.IsVisibleInTree())
++        {
++            SetSpireMindFrameVisibility(ring.Frame, false);
++            return;
++        }
++        if (anchor is NCardHolder holder && holder.CardNode is { } reward &&
++            GodotObject.IsInstanceValid(reward) && reward.IsVisibleInTree())
++            anchor = reward;
++        if (ring.Visual == null || !GodotObject.IsInstanceValid(ring.Visual) ||
++            !ring.Visual.IsVisibleInTree() || ring.Anchor != anchor)
++        {
++            ring.Anchor = anchor;
++            ring.Visual = anchor switch
++            {
++                NCard => anchor.GetNodeOrNull<Control>("%Frame") is { Size.X: > 1f } face && face.IsVisibleInTree() ? face : anchor,
++                NEndTurnButton => anchor.GetNodeOrNull<Control>("Visuals/Image") is { Size.X: > 1f } image ? image : anchor,
++                _ => Drawn(anchor),
++            };
++        }
++        SetSpireMindFrameVisibility(ring.Frame, Place(ring, ring.Visual, cardBadge: false));
+     }
+
+     /// <summary>
+@@ -543,6 +684,13 @@
+         if (Math.Abs(scale.X) < 0.01f || Math.Abs(scale.Y) < 0.01f)
+         {
+             return false;
++        }
++        if (SpireMindCurrentSchema.HudEnabled)
++        {
++            if (xf == r.LastTransform && size == r.LastSize)
++                return true;
++            r.LastTransform = xf;
++            r.LastSize = size;
+         }
+         // An NCard's origin is its centre (SimHud.CardFaceRect); everything
+         // else here is a top-left-origin Control.
+@@ -1002,6 +1150,8 @@
+         // generic rings live here; the glows live in the game's own trees.
+         _layer = new CanvasLayer { Name = "SpireMentorHighlightLayer", Layer = 97 };
+         tree.Root.AddChildSafely(_layer);
++        _spireMindFrame = null;
++        _spireMindTargetFrame = null;
+         _reticleBadge = null;
+         return true;
+     }
+--- a/spire-mentor-mod/SimHud.cs
++++ b/spire-mentor-mod/SimHud.cs
+@@ -2281,9 +2281,7 @@
+             panel.AddChild(rows);
+             layer.AddChild(panel);
+
+-            // Drives RepositionCardLabels; the hand moves continuously, and
+-            // this project has no source generators so there is no _Process
+-            // override available (see the file header).
++            // SpireMind only needs periodic geometry updates for open panels and map labels.
+             var ticker = new Godot.Timer
+             {
+                 Name = "SpireMentorHudTicker",
+@@ -2293,6 +2291,14 @@
+             };
+             ticker.Connect(Godot.Timer.SignalName.Timeout, Callable.From(() =>
+             {
++                if (SpireMindCurrentSchema.HudEnabled)
++                {
++                    if (_advicePanel is { Visible: true })
++                        RepositionPanels();
++                    if (_mapMarkers.Count != 0)
++                        RepositionMapMarkers();
++                    return;
++                }
+                 RepositionPanels();
+                 RepositionCardLabels();
+                 RepositionMapMarkers();
+@@ -2399,7 +2405,9 @@
+
+             if (SpireMindCurrentSchema.HudEnabled)
+             {
+-                _advicePanel.Position = SimToolbar.SpireMindDock(_advicePanel);
++                Vector2 dock = SimToolbar.SpireMindDock(_advicePanel);
++                if (_advicePanel.Position != dock)
++                    _advicePanel.Position = dock;
+                 return;
+             }
+             Vector2 want;
+--- a/spire-mentor-mod/SimTargetHover.cs
++++ b/spire-mentor-mod/SimTargetHover.cs
+@@ -49,6 +49,8 @@
+     /// <summary>Once per rendered frame (SimHighlights' ProcessFrame hook).</summary>
+     public static void Tick(Viewport? viewport)
+     {
++        if (SpireMindCurrentSchema.HudEnabled)
++            return;
+         // Not NTargetManager.Instance: that getter is NRun.Instance.GlobalUi...
+         // with no null check, and this runs every frame, main menu included.
+         // On Linux the null dereference kills the game whatever catches it
