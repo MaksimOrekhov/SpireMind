@@ -292,11 +292,14 @@ fn screen_actions(obs: &Observation, rm: &RunManager) -> Result<BTreeMap<Action,
     Ok(actions)
 }
 
-fn matches_telegraph(actual: &[Value], rebuilt: &[Value]) -> bool {
+fn matches_telegraph(actual: &[Value], rebuilt: &[Value], native: bool) -> bool {
     rebuilt.len() == actual.len()
         && actual.iter().zip(rebuilt).all(|(known, sim)| {
-            instinct_screens::norm_id(&known["intent_type"])
-                == instinct_screens::norm_id(&sim["kind"])
+            let game_kind = instinct_screens::norm_id(&known["intent_type"]);
+            let engine_kind = instinct_screens::norm_id(&sim["kind"]);
+            // The pinned wire parser represents C# CardDebuff as Intent::Debuff.
+            (game_kind == engine_kind
+                || (native && game_kind == "CARDDEBUFF" && engine_kind == "DEBUFF"))
                 && known.get("damage").is_none_or(|d| {
                     sim.get("effective_amount").or_else(|| sim.get("amount")) == Some(d)
                 })
@@ -308,6 +311,7 @@ fn matches_telegraph(actual: &[Value], rebuilt: &[Value]) -> bool {
 
 pub(super) fn check_telegraphs(b: &Value, rm: &mut RunManager, repair: bool) -> Result<()> {
     let ascension = rm.ascension_level;
+    let native = b.get("native_current").is_some();
     let cs = rm
         .combat
         .as_mut()
@@ -334,15 +338,15 @@ pub(super) fn check_telegraphs(b: &Value, rm: &mut RunManager, repair: bool) -> 
         let rebuilt = row
             .as_array()
             .ok_or_else(|| rebuild("Missing enemy telegraph"))?;
-        if matches_telegraph(actual, rebuilt) {
+        if matches_telegraph(actual, rebuilt, native) {
             continue;
         }
         let missing = || rebuild("A visible intent or its shown damage could not be reconstructed");
         if !repair
             || actual.len() < 2
-            || !rebuilt
-                .first()
-                .is_some_and(|head| matches_telegraph(&actual[..1], std::slice::from_ref(head)))
+            || !rebuilt.first().is_some_and(|head| {
+                matches_telegraph(&actual[..1], std::slice::from_ref(head), native)
+            })
         {
             return Err(missing());
         }
@@ -374,7 +378,7 @@ pub(super) fn check_telegraphs(b: &Value, rm: &mut RunManager, repair: bool) -> 
                     .iter()
                     .map(|&intent| emit::combat::intent_to_value(intent, cs, uid))
                     .collect();
-                matches_telegraph(actual, &shown).then(|| (*id, m.intents[0]))
+                matches_telegraph(actual, &shown, native).then(|| (*id, m.intents[0]))
             });
             let unique = candidates.next().ok_or_else(missing)?;
             if candidates.next().is_some() {
@@ -607,21 +611,32 @@ pub(super) fn checked_actions(obs: &Observation, rm: &RunManager) -> Result<(Val
     let rows = engine
         .as_array()
         .ok_or_else(|| coverage("Expected engine action array"))?;
-    let targets = rm.combat.as_ref().map(BoardTargets::of);
+    let native_fight = rm
+        .combat
+        .as_ref()
+        .filter(|_| obs.board.get("native_current").is_some());
+    let targets = native_fight.map(BoardTargets::of);
     let keys = rows
         .iter()
         .map(|row| {
-            if obs.board.get("native_current").is_some() {
-                let board_action = targets
-                    .as_ref()
-                    .and_then(|t| t.board_action(row))
-                    .ok_or_else(|| {
-                        coverage("A native action targets an enemy absent from the game board")
-                    })?;
-                Action::from_engine(&board_action)
-            } else {
-                Action::from_engine(row)
+            let Some((fight, targets)) = native_fight.zip(targets.as_ref()) else {
+                return Action::from_engine(row);
+            };
+            let board_action = targets.board_action(row).ok_or_else(|| {
+                coverage("A native action targets an enemy absent from the game board")
+            })?;
+            let key = Action::from_engine(&board_action)?;
+            if let Action::Potion(index, target) = key {
+                // The policy indexes the compact belt. Match and display the
+                // physical game slot while keeping the original policy rows.
+                let slot = fight
+                    .player
+                    .potion_slot_indices
+                    .get(index as usize)
+                    .ok_or_else(|| coverage("A native potion has no verified game slot"))?;
+                return Ok(Action::Potion(u64::from(*slot), target));
             }
+            Ok(key)
         })
         .collect::<Result<Vec<_>>>()?;
     let set = keys.iter().copied().collect::<BTreeSet<_>>();

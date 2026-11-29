@@ -197,6 +197,102 @@ fn native_current_schema_and_session_require_the_current_contract() {
 }
 
 #[test]
+fn native_current_matches_sparse_potion_belt_in_game_slots() {
+    let _scope = sts2_e2e::build::Scope::enter(model::BUILD);
+    let mut raw = native_board();
+    raw["potions"] = json!([
+        {"slot":0,"empty":true},
+        {"slot":1,"empty":false,"id":"EXPLOSIVE_AMPOULE","name":"Explosive Ampoule",
+         "usage":"CombatOnly","target_type":"AllEnemies","requires_target":false,"can_use":true},
+        {"slot":2,"empty":false,"id":"BLOCK_POTION","name":"Block Potion",
+         "usage":"CombatOnly","target_type":"AnyPlayer","requires_target":false,"can_use":true}
+    ]);
+    raw["run_state"]["potion_slot_count"] = json!(3);
+    raw["run_state"]["potions"] = raw["potions"].clone();
+    raw["available_actions"] = json!(["PLAY", "END_TURN", "POTION"]);
+    let obs = native_current::sanitize(&raw).unwrap();
+    let mut rm = engine::reconstruct(&obs).unwrap();
+    assert_eq!(
+        &rm.combat.as_ref().unwrap().player.potion_slot_indices[..],
+        &[1, 2]
+    );
+    let (engine_rows, actions) = engine::checked_actions(&obs, &rm).unwrap();
+    for (kind, compact, physical) in [("EXPLOSIVE_AMPOULE", 0, 1), ("BLOCK_POTION", 1, 2)] {
+        let advice = actions.iter().find(|a| a["action"]["id"] == kind).unwrap();
+        assert_eq!(advice["action"]["slot"], physical);
+        let index = advice["action_id"].as_u64().unwrap() as usize;
+        assert_eq!(engine_rows[index]["slot"], compact);
+    }
+    engine::checked_decision(&obs, &mut rm, &engine_rows).unwrap();
+
+    raw["potions"][1] = json!({"slot":1,"empty":false,"id":"FIRE_POTION","name":"Fire Potion",
+        "usage":"CombatOnly","target_type":"AnyEnemy","requires_target":true,"can_use":true,
+        "valid_target_indices":[0,1]});
+    raw["run_state"]["potions"] = raw["potions"].clone();
+    let obs = native_current::sanitize(&raw).unwrap();
+    let rm = engine::reconstruct(&obs).unwrap();
+    let (_, actions) = engine::checked_actions(&obs, &rm).unwrap();
+    let fire_targets = actions
+        .iter()
+        .filter(|a| a["action"]["id"] == "FIRE_POTION")
+        .map(|a| {
+            (
+                a["action"]["slot"].as_u64().unwrap(),
+                a["action"]["target"]["combat_id"].as_u64().unwrap(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(fire_targets, vec![(1, 91), (1, 93)]);
+
+    raw["potions"][1]["valid_target_indices"] = json!([0]);
+    raw["run_state"]["potions"] = raw["potions"].clone();
+    let obs = native_current::sanitize(&raw).unwrap();
+    let rm = engine::reconstruct(&obs).unwrap();
+    assert_eq!(
+        engine::checked_actions(&obs, &rm).unwrap_err().code,
+        "action_coverage"
+    );
+}
+
+#[test]
+fn native_current_checks_complete_vine_shambler_telegraph() {
+    let _scope = sts2_e2e::build::Scope::enter(model::BUILD);
+    let mut raw = native_board();
+    raw["encounter_id"] = json!("VINE_SHAMBLER_NORMAL");
+    raw["round"] = json!(2);
+    raw["enemies"] = json!([{"id":"VINE_SHAMBLER","name":"Vine Shambler","combat_id":91,
+        "hp":53,"max_hp":53,"block":0,"is_alive":true,"is_hittable":true,"powers":[],
+        "current_move":"GRASPING_VINES_MOVE","intents":[
+            {"kind":"SingleAttackIntent","intent_type":"Attack","damage":8,"hits":1},
+            {"kind":"CardDebuffIntent","intent_type":"CardDebuff"}]}]);
+    for c in raw["hand"].as_array_mut().unwrap() {
+        c["valid_target_indices"] = json!([0]);
+    }
+    let obs = native_current::sanitize(&raw).unwrap();
+    let rm = engine::reconstruct(&obs).unwrap();
+    let cs = rm.combat.as_ref().unwrap();
+    let shown = sts2_wire::emit::combat::enemy_telegraphs(cs).unwrap();
+    assert_eq!(shown[0][0]["effective_amount"], 8);
+    assert_eq!(shown[0][1]["kind"], "Debuff");
+    engine::checked_actions(&obs, &rm).unwrap();
+    for (index, key, value) in [
+        (0, "damage", json!(9)),
+        (0, "hits", json!(2)),
+        (1, "intent_type", json!("Buff")),
+    ] {
+        let mut wrong = obs.board.clone();
+        wrong["enemies"][0]["intents"][index][key] = value;
+        let mut rm = engine::reconstruct(&obs).unwrap();
+        assert_eq!(
+            engine::check_telegraphs(&wrong, &mut rm, false)
+                .unwrap_err()
+                .code,
+            "reconstruction"
+        );
+    }
+}
+
+#[test]
 #[ignore = "requires official Instinct weights"]
 fn native_current_model_smoke_actions_tokens_and_logits_ignore_each_future_source() {
     use sts2_e2e::build::Scope;

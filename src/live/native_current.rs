@@ -2,8 +2,8 @@
 use std::{collections::BTreeSet, sync::OnceLock};
 
 use serde_json::{Map, Value, json};
-use sts2_advisor::{board, combat_mirror, instinct_combat};
-use sts2_core::{cards::EnchantmentId, run_manager::RunManager};
+use sts2_advisor::{board, combat_mirror, instinct_combat, instinct_screens::norm_id};
+use sts2_core::{CombatState, cards::EnchantmentId, run_manager::RunManager};
 use sts2_e2e::snapshot::{engine_counter, engine_counter_unshown};
 
 use super::{
@@ -239,6 +239,38 @@ fn verify_powers(creature: &Value) -> Result<()> {
     Ok(())
 }
 
+fn restore_potion_slots(board: &Value, fight: &mut CombatState) -> Result<()> {
+    let belt = list(board, "potions", 16)?;
+    let inconsistent = || {
+        fail(
+            "action_coverage",
+            "Game and reconstructed potion belts differ",
+        )
+    };
+    let occupied = belt
+        .iter()
+        .enumerate()
+        .filter(|(_, potion)| potion["empty"] == false);
+    if occupied.clone().count() != fight.player.potions.len() {
+        return Err(inconsistent());
+    }
+    // The upstream importer deliberately flattens empty wire entries. Carry
+    // the physical slots separately and verify each imported potion in order.
+    let slots = occupied
+        .zip(&fight.player.potions)
+        .map(|((index, shown), imported)| {
+            if shown["slot"] != index
+                || norm_id(&shown["id"]) != norm_id(&json!(imported.python_name()))
+            {
+                return Err(inconsistent());
+            }
+            Ok(index as u8)
+        })
+        .collect::<Result<_>>()?;
+    fight.player.potion_slot_indices = slots;
+    Ok(())
+}
+
 pub(super) fn reconstruct(board: &Value, rm: &mut RunManager) -> Result<()> {
     let mut current = board.clone();
     let relics = current["run_state"]["relics"]
@@ -301,6 +333,7 @@ pub(super) fn reconstruct(board: &Value, rm: &mut RunManager) -> Result<()> {
         ));
     }
     let mut fight = mirror.state;
+    restore_potion_slots(board, &mut fight)?;
     fight.run_rng = rm.run_state.rng.clone();
     fight.enemy_side_capture = None;
     fight.enemy_side_replay = None;
