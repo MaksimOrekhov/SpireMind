@@ -10,7 +10,7 @@ import tempfile
 from setup import CHECKOUT, ROOT, check_source
 
 
-def prepare(output, native_current):
+def prepare(output, native_current, hud=False):
     check_source()
     output = output.resolve()
     if output.exists():
@@ -37,6 +37,13 @@ def prepare(output, native_current):
             args = ["git", "apply", "--unidiff-zero"]
             subprocess.run([*args, "--check", str(patch)], cwd=source, env=env, check=True)
             subprocess.run([*args, str(patch)], cwd=source, env=env, check=True)
+        if hud:
+            patch = ROOT / "patches/spire-mentor-hud.patch"
+            subprocess.run(["git", "apply", "--check", str(patch)], cwd=source, env=env, check=True)
+            subprocess.run(["git", "apply", str(patch)], cwd=source, env=env, check=True)
+        for name in ("SpireMindHud.cs", "SpireMindHudProtocol.cs"):
+            if hud:
+                (mod / name).write_bytes((ROOT / "patches" / name).read_bytes())
         schema = (ROOT / "patches/native-current-v1.json").read_text(encoding="utf-8")
         (mod / "SpireMindCurrent.cs").write_bytes((ROOT / "patches/SpireMindCurrent.cs").read_bytes())
         (mod / "SpireMindCurrentSchema.cs").write_text(
@@ -44,6 +51,7 @@ def prepare(output, native_current):
             "internal static class SpireMindCurrentSchema\n"
             "{\n"
             f"    internal static readonly bool Enabled = {str(native_current).lower()};\n"
+            + ("    internal static readonly bool HudEnabled = true;\n" if hud else "") +
             f'    internal const string Json = """\n{schema}""";\n'
             "}\n",
             encoding="utf-8",
@@ -56,9 +64,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=ROOT / ".local/observer-source")
     parser.add_argument("--native-current", action="store_true", help="Build the native-current observer variant")
+    parser.add_argument("--hud", action="store_true", help="Prepare the read-only in-game HUD build")
     args = parser.parse_args()
     try:
-        prepare(args.output, args.native_current)
+        prepare(args.output, args.native_current or args.hud, args.hud)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"Observer preparation failed: {error}\n")
 

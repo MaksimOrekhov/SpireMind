@@ -608,10 +608,10 @@ fn run_state(value: &Value) -> Result<Value> {
             "Only solo standard Ironclad is supported",
         ));
     }
-    if !matches!(number(&run, "ascension", 10)?, 0 | 10) {
+    if !super::supported_ascension(number(&run, "ascension", 10)?) {
         return Err(Failure::new(
             "unsupported_ascension",
-            "Only A0 and A10 are admitted by this bridge",
+            "Only A0–A3 and A10 are admitted by this Ironclad bridge",
         ));
     }
     number(&run, "gold", 100_000)?;

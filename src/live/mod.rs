@@ -2,6 +2,7 @@ mod advisor_experiment;
 pub(crate) mod compatibility;
 mod diagnostics;
 mod engine;
+mod hud;
 mod native_current;
 mod observation;
 mod powers;
@@ -35,6 +36,10 @@ use transport::{Frames, MAX_FRAME, Receive};
 const READ_POLL: Duration = Duration::from_millis(50);
 const RECONNECT: Duration = Duration::from_millis(500);
 
+fn supported_ascension(level: u64) -> bool {
+    matches!(level, 0..=3 | 10)
+}
+
 struct Job {
     position: Position,
     received: Instant,
@@ -49,6 +54,9 @@ struct Latest {
     confirmed: bool,
     pending: Option<Job>,
     completed: Option<(Instant, Value)>,
+    hud_enabled: bool,
+    hud_result: Option<Value>,
+    observation_blocked: bool,
 }
 
 impl Latest {
@@ -315,6 +323,9 @@ impl Live {
 
     fn publish(&self, latest: &mut Latest, now: Instant) {
         if latest.confirmed
+            && latest
+                .position
+                .is_some_and(|p| latest.valid(p, now, self.ttl))
             && let Some((received, mut result)) = latest.completed.take()
         {
             if result["reused"] == false
@@ -330,6 +341,9 @@ impl Live {
             }
             result["receive_to_result_ms"] =
                 json!(now.duration_since(received).as_secs_f64() * 1000.0);
+            if latest.hud_enabled {
+                latest.hud_result = hud::result(latest.position.unwrap(), &result);
+            }
             self.terminal.emit(&result);
             latest.display = true;
         }
@@ -337,26 +351,31 @@ impl Live {
 
     fn clear(&self, latest: &mut Latest, reason: &'static str) {
         if let Some(position) = latest.position {
+            let observation_blocked = latest.observation_blocked;
             *latest = Latest::default();
-            self.terminal.emit(
-                &json!({"schema_version":1,"status":"stale","reason":reason,"position":position}),
-            );
+            if !observation_blocked {
+                self.terminal.emit(
+                    &json!({"schema_version":1,"status":"stale","reason":reason,"position":position}),
+                );
+            }
         }
     }
 
     fn expire(&self) -> bool {
         let mut l = self.latest.lock().unwrap();
         if l.position.is_some() && l.received.is_some_and(|t| t.elapsed() >= self.ttl) {
+            let reconnect = !l.observation_blocked;
             self.clear(&mut l, "observation_ttl");
-            return true;
+            return reconnect;
         }
         false
     }
 
-    fn begin(&self, p: Position, t: Instant) {
+    fn begin(&self, p: Position, t: Instant, hud_enabled: bool) {
         let mut l = self.latest.lock().unwrap();
         let previous = l.position.filter(|_| l.display);
         l.new_position(p, t);
+        l.hud_enabled = hud_enabled;
         if previous.is_some() {
             self.terminal.emit(&json!({"schema_version":1,"status":"stale","reason":"new_observation","position":previous}));
         }
@@ -391,6 +410,23 @@ impl Live {
                 // fresh request instead of reviving the position from a late pulse.
                 return Ok(());
             }
+            // The reader owns the socket and is the only writer of both ACKs
+            // and HUD messages. The evaluator can replace only one pending frame.
+            {
+                let mut latest = self.latest.lock().unwrap();
+                if latest
+                    .position
+                    .is_some_and(|p| p.session == id && latest.valid(p, Instant::now(), self.ttl))
+                    && latest.confirmed
+                    && let Some(mut frame) = latest.hud_result.take()
+                {
+                    if latest.observation_blocked {
+                        frame["receive_to_result_ms"] =
+                            json!(latest.received.unwrap().elapsed().as_secs_f64() * 1000.0);
+                    }
+                    write_line(socket, &frame)?;
+                }
+            }
             match frames.read(socket).map_err(|_| link_error())? {
                 Receive::Idle => continue,
                 Receive::Eof => return Ok(()),
@@ -401,11 +437,20 @@ impl Live {
                     match session.accept(&raw)? {
                         Event::Ignore => {}
                         Event::Invalidate(reason) => {
-                            self.clear(&mut self.latest.lock().unwrap(), reason)
+                            let mut latest = self.latest.lock().unwrap();
+                            if latest.hud_enabled
+                                && let Some(p) = latest.position
+                            {
+                                write_line(socket, &hud::clear(p))?;
+                            }
+                            self.clear(&mut latest, reason);
                         }
                         Event::Withdraw(p) => {
                             let mut current = self.latest.lock().unwrap();
                             if current.position == Some(p) {
+                                if current.hud_enabled {
+                                    write_line(socket, &hud::clear(p))?;
+                                }
                                 self.clear(&mut current, "producer_withdraw");
                             }
                         }
@@ -445,13 +490,12 @@ impl Live {
                                     "The staged native-current mod and --native-current must be used together",
                                 ));
                             }
-                            self.begin(p, at);
+                            let hud_enabled = self.native_current
+                                && raw["capabilities"]["spiremind_hud"] == hud::VERSION;
+                            self.begin(p, at, hud_enabled);
                             // A screen request remains in flight without this reply.
                             // The Ack has no best, options, gameplay fields or score.
-                            let mut ack = serde_json::to_vec(&Ack::for_position(p))
-                                .expect("serializable fixed ack");
-                            ack.push(b'\n');
-                            socket.write_all(&ack).map_err(|_| link_error())?;
+                            write_line(socket, &Ack::for_position(p, hud_enabled))?;
                             let obs = if self.native_current {
                                 session.observe_native(&raw, p)
                             } else {
@@ -486,7 +530,13 @@ impl Live {
                                     }
                                     self.terminal.emit(&event);
                                     // Unsupported/ill-formed screens may have no lease.
-                                    *self.latest.lock().unwrap() = Latest::default();
+                                    let mut latest = self.latest.lock().unwrap();
+                                    if hud_enabled && context.is_some() {
+                                        latest.observation_blocked = true;
+                                        latest.hud_result = hud::result(p, &event);
+                                    } else {
+                                        *latest = Latest::default();
+                                    }
                                 }
                             }
                         }
@@ -495,6 +545,12 @@ impl Live {
             }
         }
     }
+}
+
+fn write_line(socket: &mut impl Write, message: &impl serde::Serialize) -> Result<()> {
+    let mut line = serde_json::to_vec(message).expect("serializable Advisor reply");
+    line.push(b'\n');
+    socket.write_all(&line).map_err(|_| link_error())
 }
 
 fn link_error() -> Failure {

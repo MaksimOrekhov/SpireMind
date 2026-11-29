@@ -31,6 +31,8 @@ struct Capabilities {
     coach: u8,
     instinct: [InstinctTarget; 2],
     spiremind_lease: u8,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    spiremind_hud: Option<u8>,
 }
 
 #[derive(Serialize)]
@@ -40,13 +42,17 @@ struct InstinctTarget {
 }
 
 impl Ack {
-    pub fn for_position(p: Position) -> Self {
+    pub fn for_position(p: Position, hud: bool) -> Self {
         Self {
             action: "advice",
             request_id: format!("a{}", p.request_id),
             state_id: p.state_id,
             advice: HandBack {
-                hand_back: "SpireMind terminal only",
+                hand_back: if hud {
+                    "SpireMind read-only"
+                } else {
+                    "SpireMind terminal only"
+                },
             },
             capabilities: Capabilities {
                 coach: 2,
@@ -55,6 +61,7 @@ impl Ack {
                     game_version,
                 }),
                 spiremind_lease: 1,
+                spiremind_hud: hud.then_some(super::hud::VERSION),
             },
         }
     }

@@ -6,7 +6,7 @@ use std::{
 };
 
 use super::{
-    Latest, Live, Terminal, engine, native_current,
+    Latest, Live, Terminal, engine, hud, native_current,
     observation::{self, sanitize},
     session::{Ack, Event, Position, Session},
     transport::{Frames, MAX_FRAME, Receive},
@@ -873,7 +873,7 @@ fn synthetic_schema_and_game_gates() {
         ("/player_count", json!(2), "unsupported_run"),
         ("/run_state/game_mode", json!("blitz"), "unsupported_run"),
         ("/run_state/character", json!("SILENT"), "unsupported_run"),
-        ("/run_state/ascension", json!(3), "unsupported_ascension"),
+        ("/run_state/ascension", json!(4), "unsupported_ascension"),
         ("/can_skip", Value::Null, "schema_mismatch"),
         ("/cards/0/upgrade_level", json!(7), "schema_mismatch"),
     ] {
@@ -1116,11 +1116,14 @@ fn synthetic_transport_writes_only_advice_ack_and_refuses_autopilot() {
         reply,
         json!({"action":"advice","request_id":"a4","state_id":11,"advice":{"hand_back":"SpireMind terminal only"},"capabilities":supported})
     );
-    let ack = serde_json::to_value(Ack::for_position(Position {
-        session: 1,
-        state_id: 42,
-        request_id: 3,
-    }))
+    let ack = serde_json::to_value(Ack::for_position(
+        Position {
+            session: 1,
+            state_id: 42,
+            request_id: 3,
+        },
+        false,
+    ))
     .unwrap();
     assert_eq!(
         ack,
@@ -1212,6 +1215,81 @@ fn synthetic_cancelled_result_never_enters_reuse_cache() {
 }
 
 #[test]
+fn hud_caps_require_native_opt_in_and_project_only_class_representatives() {
+    let p = Position {
+        session: 2,
+        state_id: 11,
+        request_id: 4,
+    };
+    let ack = serde_json::to_value(Ack::for_position(p, true)).unwrap();
+    assert_eq!(ack["capabilities"]["spiremind_hud"], 1);
+    assert!(ack["advice"].get("best").is_none());
+    let report = json!({
+        "status":"ok","context":"combat","forward_ms":4.2,"receive_to_result_ms":19.0,
+        "legal_actions":[
+            {"action_id":0,"action":{"kind":"play","card":{"hand_index":0,"instance_id":50,"id":"BASH"},
+                "target":{"enemy_index":0,"combat_id":22,"name":"unused"}}},
+            {"action_id":1,"action":{"kind":"play","card":{"hand_index":1,"instance_id":51,"id":"BASH"}}},
+            {"action_id":2,"action":{"kind":"potion","id":"BLOCK_POTION","slot":2}},
+            {"action_id":3,"action":{"kind":"end_turn"}},
+            {"action_id":4,"action":{"kind":"end_turn"}}
+        ],
+        "recommendations":[
+            {"representative_action_id":0,"action_ids":[0,1],"policy_probability":0.5},
+            {"representative_action_id":2,"action_ids":[2],"policy_probability":0.3},
+            {"representative_action_id":3,"action_ids":[3],"policy_probability":0.15},
+            {"representative_action_id":4,"action_ids":[4],"policy_probability":0.05}
+        ]
+    });
+    let frame = hud::result(p, &report).unwrap();
+    assert_eq!(frame["request_id"], "a4");
+    assert_eq!(frame["state_id"], 11);
+    assert_eq!(frame["suggestions"].as_array().unwrap().len(), 3);
+    assert_eq!(
+        frame["suggestions"][0],
+        json!({
+            "display_kind":"card","hand_index":0,"instance_id":50,"card_id":"BASH",
+            "enemy_index":0,"combat_id":22,"policy_probability":0.5
+        })
+    );
+    assert_eq!(frame["suggestions"][1]["slot"], 2);
+    assert_eq!(frame["suggestions"][2]["display_kind"], "end_turn");
+    assert_eq!(hud::clear(p)["state_id"], 11);
+    let mut newest = Latest::default();
+    newest.new_position(p, Instant::now());
+    newest.hud_result = Some(frame);
+    newest.new_position(
+        Position {
+            state_id: 12,
+            request_id: 5,
+            ..p
+        },
+        Instant::now(),
+    );
+    assert!(newest.hud_result.is_none());
+}
+
+#[test]
+fn live_ascension_admission_preserves_guards() {
+    for level in 0..=10 {
+        let mut combat = native_board();
+        combat["run_state"]["ascension"] = json!(level);
+        assert_eq!(
+            native_current::sanitize(&combat).is_ok(),
+            matches!(level, 0..=3 | 10)
+        );
+        for context in [Context::Combat, Context::CardReward, Context::Map] {
+            let mut board = base(context);
+            board["run_state"]["ascension"] = json!(level);
+            assert_eq!(
+                sanitize(&board, context).is_ok(),
+                matches!(level, 0..=3 | 10)
+            );
+        }
+    }
+}
+
+#[test]
 #[ignore = "requires official Instinct weights; the Advisor-shaped observations are synthetic"]
 fn live_model_smoke_synthetic_wire_real_instinct() {
     let net = model::load(&model::default_weights()).unwrap();
@@ -1241,7 +1319,7 @@ fn live_model_smoke_synthetic_wire_real_instinct() {
     let forced = engine::advise(&net, &sanitize(&entrance, Context::Map).unwrap()).unwrap();
     assert_eq!(forced["status"], "forced");
     assert_eq!(forced["legal_actions"][0]["action"]["room_type"], "Ancient");
-    for ascension in [0, 10] {
+    for ascension in [0, 1, 2, 3, 10] {
         for c in [Context::Combat, Context::CardReward, Context::Map] {
             let mut b = base(c);
             b["run_state"]["ascension"] = json!(ascension);
@@ -1278,6 +1356,40 @@ fn live_model_smoke_synthetic_wire_real_instinct() {
                 result["forward_ms"].as_f64().unwrap()
             );
         }
+    }
+    for ascension in 1..=3 {
+        use sts2_core::AscensionLevel::{Poverty, SwarmingElites, WearyTraveler};
+        let mut run = sts2_e2e::env::new_run_at(16_000_008, ascension);
+        assert_eq!(run.ascension_level, ascension);
+        assert!(run.run_state.has_ascension(SwarmingElites));
+        assert_eq!(run.run_state.has_ascension(WearyTraveler), ascension >= 2);
+        assert_eq!(run.run_state.has_ascension(Poverty), ascension == 3);
+        assert!(run.run_state.map_ascension() >= 1);
+        run.run_state.current_hp = run.run_state.max_hp - 20;
+        assert_eq!(
+            run.run_state.apply_ancient_event_heal(),
+            if ascension == 1 { 20 } else { 16 }
+        );
+        let gold = run
+            .run_state
+            .append_encounter_gold_drop(sts2_core::runstate::RoomType::Monster, 1.0)
+            .unwrap();
+        assert!(if ascension == 3 {
+            (7..=15).contains(&gold)
+        } else {
+            (10..=20).contains(&gold)
+        });
+        let mut b = native_board();
+        b["run_state"]["ascension"] = json!(ascension);
+        b["run_state"]["gold"] = json!(99 + gold);
+        let observation = native_current::sanitize(&b).unwrap();
+        let result = engine::advise(&net, &observation).unwrap();
+        assert_eq!(result["status"], "ok");
+        assert!(result["forward_ms"].as_f64().unwrap() > 0.0);
+        println!(
+            "Native-current Ironclad A{ascension}, real forward {:.3} ms",
+            result["forward_ms"].as_f64().unwrap()
+        );
     }
     let mut forced = base(Context::CardReward);
     forced["can_skip"] = json!(false);

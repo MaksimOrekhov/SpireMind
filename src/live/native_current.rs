@@ -115,12 +115,14 @@ fn verify_board(b: &Value) -> Result<()> {
     let run = &b["run_state"];
     if run["game_mode"] != "standard"
         || run["character"] != "IRONCLAD"
-        || !matches!(run["ascension"].as_u64(), Some(0 | 10))
+        || !run["ascension"]
+            .as_u64()
+            .is_some_and(super::supported_ascension)
         || !list(b, "allies", 16)?.is_empty()
     {
         return Err(fail(
             "unsupported_run",
-            "Native current supports solo standard Ironclad at A0 or A10",
+            "Native current supports solo standard Ironclad at A0–A3 or A10",
         ));
     }
     let max_hp = number(run, "max_hp", 100_000)?;

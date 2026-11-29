@@ -1,0 +1,80 @@
+use serde_json::{Value, json};
+
+use super::session::Position;
+
+pub(super) const VERSION: u8 = 1;
+
+fn frame(position: Position, status: &str) -> Value {
+    json!({
+        "action": "spiremind_hud", "version": VERSION,
+        "request_id": format!("a{}", position.request_id),
+        "state_id": position.state_id, "status": status
+    })
+}
+
+pub(super) fn clear(position: Position) -> Value {
+    frame(position, "clear")
+}
+
+pub(super) fn result(position: Position, result: &Value) -> Option<Value> {
+    let status = result["status"].as_str()?;
+    let mut message = frame(position, status);
+    message["context"] = result["context"].clone();
+    message["receive_to_result_ms"] = result["receive_to_result_ms"].clone();
+    message["forward_ms"] = result["forward_ms"].clone();
+    let find = |id: &Value| {
+        result["legal_actions"]
+            .as_array()?
+            .iter()
+            .find(|row| row.get("action_id") == Some(id))
+            .and_then(|row| row.get("action"))
+    };
+    let items = match status {
+        "ok" => result["recommendations"]
+            .as_array()?
+            .iter()
+            .take(3)
+            .map(|class| {
+                suggestion(
+                    find(&class["representative_action_id"])?,
+                    &class["policy_probability"],
+                )
+            })
+            .collect::<Option<Vec<_>>>()?,
+        "forced" => vec![suggestion(
+            find(&result["forced_action_id"])?,
+            &Value::Null,
+        )?],
+        "blocked" => {
+            message["reason"] = result["error"]["code"].clone();
+            Vec::new()
+        }
+        _ => return None,
+    };
+    message["suggestions"] = json!(items);
+    Some(message)
+}
+
+fn suggestion(action: &Value, probability: &Value) -> Option<Value> {
+    let kind = action["kind"].as_str()?;
+    let mut out = match kind {
+        "play" => json!({
+            "hand_index":action["card"]["hand_index"], "instance_id":action["card"]["instance_id"],
+            "card_id":action["card"]["id"]
+        }),
+        "potion" => json!({"slot":action["slot"], "potion_id":action["id"]}),
+        "reward_card" => json!({"offer_index":action["offer_index"],"card_id":action["id"]}),
+        "move" => json!({"row":action["row"],"col":action["col"]}),
+        "skip" | "end_turn" => json!({}),
+        _ => return None,
+    };
+    out["display_kind"] = json!(if kind == "play" { "card" } else { kind });
+    if !action["target"].is_null() {
+        out["enemy_index"] = action["target"]["enemy_index"].clone();
+        out["combat_id"] = action["target"]["combat_id"].clone();
+    }
+    if !probability.is_null() {
+        out["policy_probability"] = probability.clone();
+    }
+    Some(out)
+}

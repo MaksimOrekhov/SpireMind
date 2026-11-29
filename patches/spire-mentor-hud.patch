@@ -1,0 +1,561 @@
+--- a/spire-mentor-mod/AutopilotAttach.cs
++++ b/spire-mentor-mod/AutopilotAttach.cs
+@@ -38,6 +38,7 @@
+     /// does, so the player finishes the screen and attaches after.
+     /// </summary>
+     ScreenOpenInFight,
++    ReadOnly,
+ }
+
+ /// <summary>Where the attached run's room loop starts.</summary>
+@@ -100,6 +101,7 @@
+     /// <summary>The player-facing line for a refusal.</summary>
+     public static string Message(AttachRefusal refusal) => refusal switch
+     {
++        AttachRefusal.ReadOnly => "SpireMind HUD is read-only.",
+         AttachRefusal.NoRun => L10n.T("No run in progress to attach to: start or continue a run first."),
+         AttachRefusal.Multiplayer => L10n.T("Autopilot plays single-player runs only."),
+         AttachRefusal.AlreadyRunning => L10n.T("Autopilot is already playing."),
+--- a/spire-mentor-mod/BridgeServer.cs
++++ b/spire-mentor-mod/BridgeServer.cs
+@@ -588,6 +588,24 @@
+                 ? doc.RootElement
+                 : null;
+
++            if (SpireMindCurrentSchema.HudEnabled)
++            {
++                switch (SpireMindHudPacket.ReadOnlyVerb(root))
++                {
++                    case "ping":
++                        SendState(PongJson);
++                        break;
++                    case "advice":
++                        DeliverAdvice(root!.Value);
++                        break;
++                    case "spiremind_hud":
++                        if (SpireMindHudPacket.Parse(root!.Value) is { } packet)
++                            SimAdvisor.Instance.ReceiveSpireMindHud(ClientGeneration, packet);
++                        break;
++                }
++                return;
++            }
++
+             if (root is JsonElement obj && TryRouteSideLane(obj))
+             {
+                 return;
+--- a/spire-mentor-mod/MainFile.cs
++++ b/spire-mentor-mod/MainFile.cs
+@@ -48,6 +48,11 @@
+     {
+         Logger.Log($"=== {ModId} v{ModVersion} initializing ===");
+         SimGameVersion.LogAtStartup();
++        if (SpireMindCurrentSchema.HudEnabled)
++        {
++            InitializeSpireMindHud();
++            return;
++        }
+
+         SimConfig config = SimConfig.Instance;
+         SimRuntime.InitializeFrom(config);
+@@ -209,6 +214,23 @@
+         Logger.Log($"=== {ModId} ready ===");
+     }
+
++
++    private static void InitializeSpireMindHud()
++    {
++        // No gameplay, save, speed, partner, settings or workbench patches.
++        SimRuntime.SetModeAndStyle(SimMode.Advisor, AdviceStyle.Hints);
++        _patcher = new Harmony(ModId);
++        ApplyPatch(typeof(HotkeyResetPatch));
++        ApplyPatch(typeof(HumanEndTurnPatch));
++        ApplyPatch(typeof(ChooseACardOfferPatch));
++        BridgeServer.Instance.Start(9002);
++        TaskHelper.RunSafely(SimHotkeys.InstallWhenReadyAsync());
++        SimAdvisor.Instance.Prime();
++        TaskHelper.RunSafely(InstallAdvisorHooksWhenReadyAsync());
++        AppDomain.CurrentDomain.ProcessExit += (_, _) => BridgeServer.Instance.Stop();
++        Logger.Log("[SpireMind] Read-only HUD v1 ready.");
++    }
++
+     /// <summary>
+     /// Stop the autopilot session so a human can take the controls, and
+     /// report whether there was one to stop. Called by every "leave Autopilot"
+@@ -249,6 +271,7 @@
+     /// </summary>
+     public static AttachRefusal? AttachAutopilot()
+     {
++        if (SpireMindCurrentSchema.HudEnabled) return AttachRefusal.ReadOnly;
+         AttachRefusal? refusal = AutopilotAttach.Check(
+             runInProgress: SimAutoSlayer.RunInProgress,
+             multiplayer: SimMp.IsMultiplayer,
+--- a/spire-mentor-mod/SimActions.cs
++++ b/spire-mentor-mod/SimActions.cs
+@@ -93,6 +93,7 @@
+     /// each partner runs on its own advisor.</summary>
+     public static void PartnersGo(string surface)
+     {
++        if (SpireMindCurrentSchema.HudEnabled) return;
+         var released = new List<string>();
+         foreach (SimAiPartner partner in SimAiPartner.All)
+         {
+@@ -155,6 +156,7 @@
+     /// </summary>
+     public static void SetMentorMode(MentorMode target, string surface)
+     {
++        if (SpireMindCurrentSchema.HudEnabled) return;
+         bool armed = SimRuntime.AdvisorAutoplayArmed;
+         bool autobattle = SimAdvisor.Instance.AutobattleOn;
+         MentorModePlan? plan = MentorModes.Plan(target, (SimModeLite)(int)SimRuntime.Mode,
+--- a/spire-mentor-mod/SimAdvisor.cs
++++ b/spire-mentor-mod/SimAdvisor.cs
+@@ -64,7 +64,7 @@
+
+ namespace SpireMentor;
+
+-internal sealed class SimAdvisor
++internal sealed partial class SimAdvisor
+ {
+     public static readonly SimAdvisor Instance = new();
+
+@@ -568,6 +568,8 @@
+         cm.History.Changed += OnHistoryChanged;
+         ActiveScreenContext.Instance.Updated += OnScreenUpdated;
+         StartScreenPoll();
++        if (SpireMindCurrentSchema.HudEnabled && Engine.GetMainLoop() is SceneTree tree)
++            tree.ProcessFrame += TickSpireMindHud;
+         _subscribed = true;
+         Logger.Log("[SimAdvisor] Observation hooks installed.");
+     }
+@@ -1545,6 +1547,7 @@
+             SimActionLog.Note(L10n.T("Auto-play off — run over"));
+         }
+
++        if (SpireMindCurrentSchema.HudEnabled && screen.Local) return;
+         if (screen.Local)
+         {
+             DropInflight();
+@@ -1743,6 +1746,7 @@
+                 : -1;
+
+             bool observes = SpireMindLease.OptedIn(root);
++            bool displays = SpireMindCurrentSchema.HudEnabled && SpireMindHudPacket.IsVersion(root);
+             SimAdvice advice = root.TryGetProperty("advice", out JsonElement adviceEl)
+                 ? SimAdvice.Parse(adviceEl)
+                 : new SimAdvice();
+@@ -1792,6 +1796,7 @@
+                     RetireObserver();
+                     _observerLease = new SpireMindLease(_inflightObserverConnection, requestId,
+                         stateId, _positionEpoch, forScreen, _inflightObserverKey);
++                    if (displays) _hudLease = _observerLease;
+                     ConfirmObserver(SimScreenAdvice.Describe());
+                 }
+                 _inflightRequestId = null;
+@@ -1815,6 +1820,8 @@
+                         SimChoiceCapture.OnAdviceShown(forScreen, forSignature, requestId, forStateId);
+                     }
+                 }
++
++                if (SpireMindCurrentSchema.HudEnabled) return;
+
+                 _lastBestLabel = advice.Options.FirstOrDefault(o => o.IsBest)?.Label
+                                  ?? advice.Options.FirstOrDefault()?.Label;
+@@ -1944,6 +1951,7 @@
+     /// (hotkeys arrive via NHotkeyManager's CallDeferred).</summary>
+     public void ExecuteBestOnce()
+     {
++        if (SpireMindCurrentSchema.HudEnabled) return;
+         try
+         {
+             if (SimRuntime.Mode != SimMode.Advisor)
+@@ -2344,6 +2352,7 @@
+     /// </summary>
+     private void ExecuteScreenChoice(SimBestAction best)
+     {
++        if (SpireMindCurrentSchema.HudEnabled) return;
+         SimScreenDecision? screen = _lastScreen;
+         _lastBest = null; // consume: never double-fire the same advice
+
+@@ -2602,6 +2611,7 @@
+     /// executed automatically until toggled off / mode leaves Advisor.</summary>
+     public void ToggleAutoPlay()
+     {
++        if (SpireMindCurrentSchema.HudEnabled) return;
+         SetAutoPlay(!_autoPlay);
+         Logger.Log($"[SimAdvisor] Auto-play {(_autoPlay ? "ON (F7 to stop)" : "off")}");
+         SimActionLog.Note(_autoPlay ? L10n.T("Auto-play ON (F7 to stop)") : L10n.T("Auto-play off"));
+@@ -2632,6 +2642,7 @@
+     /// Disarming immediately restores human-speed animation.</summary>
+     private void SetAutoPlay(bool value)
+     {
++        if (SpireMindCurrentSchema.HudEnabled) value = false;
+         _autoPlay = value;
+         _autoPlayGeneration++;
+         SimRuntime.AdvisorAutoplayArmed = value;
+@@ -2665,6 +2676,7 @@
+     /// </summary>
+     public void ToggleAutobattle()
+     {
++        if (SpireMindCurrentSchema.HudEnabled) return;
+         if (_autobattle)
+         {
+             SetAutoPlay(false);
+@@ -2888,6 +2900,7 @@
+
+     private void ScheduleAutoPlay(int extraMs = 0)
+     {
++        if (SpireMindCurrentSchema.HudEnabled) return;
+         try
+         {
+             if (Engine.GetMainLoop() is not SceneTree tree)
+@@ -3200,7 +3213,7 @@
+     /// advice_request (PROTOCOL.md section 5): coach 2 = chips plus the v5.1
+     /// recap / autopsy records.</summary>
+     private static Dictionary<string, object> ModCapabilities() =>
+-        new() { ["coach"] = 2, ["spiremind_lease"] = 1, ["spiremind_power_visibility"] = 1, ["spiremind_card_status"] = 1, ["spiremind_potion_targets"] = 1, ["spiremind_relic_witness"] = 1, ["spiremind_power_tooltip"] = 1, ["spiremind_native_current"] = SpireMindCurrentSchema.Enabled ? SpireMindCurrent.Version : 0 };
++        new() { ["spiremind_hud"] = SpireMindHudPacket.WireVersion, ["coach"] = 2, ["spiremind_lease"] = 1, ["spiremind_power_visibility"] = 1, ["spiremind_card_status"] = 1, ["spiremind_potion_targets"] = 1, ["spiremind_relic_witness"] = 1, ["spiremind_power_tooltip"] = 1, ["spiremind_native_current"] = SpireMindCurrentSchema.Enabled ? SpireMindCurrent.Version : 0 };
+
+     private static string? ObserverKey(SimScreenDecision screen)
+     {
+@@ -3256,7 +3269,10 @@
+         BridgeServer bridge = BridgeServer.Instance;
+         string? frame = lease.Confirm(bridge.ClientGeneration, _positionEpoch, visibleScreen, key);
+         if (frame != null)
++        {
++            if (ReferenceEquals(lease, _hudLease)) _hudConfirmedAt = Time.GetTicksMsec();
+             bridge.SendObserverState(lease.Connection, frame);
++        }
+         else
+         {
+             RetireObserver();
+@@ -3291,6 +3307,7 @@
+         if (_observerLease is not { } lease)
+             return;
+         _observerLease = null;
++        if (SpireMindCurrentSchema.HudEnabled) RetireSpireMindHud();
+         BridgeServer.Instance.SendObserverState(lease.Connection, lease.Withdraw());
+     }
+
+@@ -3575,6 +3592,7 @@
+     /// here, so the end-turn capture never reports it as the human's.</summary>
+     internal static void EndTurnAsAi(Player player)
+     {
++        if (SpireMindCurrentSchema.HudEnabled) return;
+         if (SimMp.IsMultiplayer)
+         {
+             // PlayerCmd.EndTurn only marks this machine ready; the other
+--- a/spire-mentor-mod/SimAdvisorAutoplay.cs
++++ b/spire-mentor-mod/SimAdvisorAutoplay.cs
+@@ -53,6 +53,7 @@
+
+     public static void ArmWhenRunStarts()
+     {
++        if (SpireMindCurrentSchema.HudEnabled) return;
+         try
+         {
+             if (Engine.GetMainLoop() is not SceneTree tree)
+--- a/spire-mentor-mod/SimAdvisorProcess.cs
++++ b/spire-mentor-mod/SimAdvisorProcess.cs
+@@ -60,6 +60,7 @@
+
+     public static void EnsureStarted()
+     {
++        if (SpireMindCurrentSchema.HudEnabled) return;
+         lock (_lock)
+         {
+             if (_process is { HasExited: false })
+--- a/spire-mentor-mod/SimAiPartnerBrain.cs
++++ b/spire-mentor-mod/SimAiPartnerBrain.cs
+@@ -74,6 +74,7 @@
+
+     public void Tick()
+     {
++        if (SpireMindCurrentSchema.HudEnabled) return;
+         if (!RunManager.Instance.IsInProgress)
+         {
+             return;
+--- a/spire-mentor-mod/SimAutoSlayer.cs
++++ b/spire-mentor-mod/SimAutoSlayer.cs
+@@ -240,6 +240,7 @@
+     /// <summary>Arms the slayer and starts the multi-run loop in the background.</summary>
+     public void Start()
+     {
++        if (SpireMindCurrentSchema.HudEnabled) return;
+         CancellationToken ct = Arm();
+         _ = TaskHelper.RunSafely(TrackLoopAsync(RunLoopAsync(ct)));
+     }
+@@ -257,6 +258,7 @@
+     /// </summary>
+     public void StartAttached(AttachEntry entry, Action? onRunEnded = null)
+     {
++        if (SpireMindCurrentSchema.HudEnabled) return;
+         CancellationToken ct = Arm();
+         _ = TaskHelper.RunSafely(TrackLoopAsync(AttachedLoopAsync(entry, onRunEnded, ct)));
+     }
+--- a/spire-mentor-mod/SimCombatHandler.cs
++++ b/spire-mentor-mod/SimCombatHandler.cs
+@@ -57,6 +57,7 @@
+
+     public async Task HandleAsync(Rng random, CancellationToken ct)
+     {
++        if (SpireMindCurrentSchema.HudEnabled) return;
+         Logger.Log("[SimCombat] Waiting for combat to start");
+         await WaitHelper.Until(() => CombatManager.Instance.IsInProgress, ct,
+             AutoSlayConfig.nodeWaitTimeout, "Combat never started");
+--- a/spire-mentor-mod/SimCombatUndo.cs
++++ b/spire-mentor-mod/SimCombatUndo.cs
+@@ -101,11 +101,13 @@
+     /// first, so this lands mid-fight in a room the run already left.</summary>
+     public static void RequestUndoTurn(int targetTurn = 0, string? tapeId = null)
+     {
++        if (SpireMindCurrentSchema.HudEnabled) return;
+         Callable.From(() => TaskHelper.RunSafely(UndoTurnAsync(targetTurn, tapeId))).CallDeferred();
+     }
+
+     private static async Task UndoTurnAsync(int targetTurn, string? tapeId)
+     {
++        if (SpireMindCurrentSchema.HudEnabled) return;
+         if (SimMp.IsMultiplayer)
+         {
+             // The reload is single-player only: it would drop this peer out of
+--- a/spire-mentor-mod/SimConsoleCommands.cs
++++ b/spire-mentor-mod/SimConsoleCommands.cs
+@@ -22,9 +22,9 @@
+ {
+     public override string CmdName => "spirementor";
+
+-    public override string Args => "[mode off|advisor|hints|coach] [attach] [speed <0.1-8.0>] [hud on|off] [log] [bugreport [note...]] [waitmult <f>] [animmult <f>]";
++    public override string Args => SpireMindCurrentSchema.HudEnabled ? "" : "[mode off|advisor|hints|coach] [attach] [speed <0.1-8.0>] [hud on|off] [log] [bugreport [note...]] [waitmult <f>] [animmult <f>]";
+
+-    public override string Description => L10n.T("Spire Mentor control: show status, switch mode, hand the run to Autopilot, set game speed / HUD / autopilot multipliers.");
++    public override string Description => SpireMindCurrentSchema.HudEnabled ? "SpireMind HUD (read-only)" : L10n.T("Spire Mentor control: show status, switch mode, hand the run to Autopilot, set game speed / HUD / autopilot multipliers.");
+
+     public override bool IsNetworked => false;
+
+@@ -32,6 +32,7 @@
+
+     public override CmdResult Process(Player? issuingPlayer, string[] args)
+     {
++        if (SpireMindCurrentSchema.HudEnabled) return new CmdResult(success: false, "SpireMind HUD is read-only. F4 toggles display.");
+         if (args.Length == 0)
+         {
+             return new CmdResult(success: true,
+@@ -97,6 +98,7 @@
+
+     public override CompletionResult GetArgumentCompletions(Player? player, string[] args)
+     {
++        if (SpireMindCurrentSchema.HudEnabled) return base.GetArgumentCompletions(player, args);
+         if (args.Length <= 1)
+         {
+             return CompleteArgument(
+--- a/spire-mentor-mod/SimHighlights.cs
++++ b/spire-mentor-mod/SimHighlights.cs
+@@ -144,7 +144,7 @@
+         Guard(() =>
+         {
+             Clear();
+-            if (!SpireMentorModConfig.ShowCardLabels || !EnsureLayer())
++            if ((!SpireMindCurrentSchema.HudEnabled && !SpireMentorModConfig.ShowCardLabels) || !EnsureLayer())
+             {
+                 return;
+             }
+@@ -374,7 +374,8 @@
+         }
+         TickTargetHover();
+         _frame++;
+-        bool visible = SpireMentorModConfig.ShowHud && SimRuntime.Mode != SimMode.Off && !SimUiHide.Hidden;
++        bool visible = (SpireMindCurrentSchema.HudEnabled || SpireMentorModConfig.ShowHud) &&
++            SimRuntime.Mode != SimMode.Off && !SimUiHide.Hidden;
+         _layer.Visible = visible;
+
+         NPlayerHand? handUi = NPlayerHand.Instance;
+@@ -726,6 +727,7 @@
+     /// </summary>
+     private static void Lift(Ring r, NPlayerHand handUi)
+     {
++        if (SpireMindCurrentSchema.HudEnabled) return;
+         if (r.Mark.Tier == MarkTier.Alt || handUi.GetCardHolder(r.Card!) is not NHandCardHolder holder ||
+             !GodotObject.IsInstanceValid(holder))
+         {
+--- a/spire-mentor-mod/SimHotkeys.cs
++++ b/spire-mentor-mod/SimHotkeys.cs
+@@ -112,6 +112,13 @@
+             {
+                 return;
+             }
++            if (SpireMindCurrentSchema.HudEnabled)
++            {
++                RegisterAction(ActionToggleHud, Key.F4);
++                BindActions(manager);
++                _installed = true;
++                return;
++            }
+             RegisterAction(ActionHelp, Key.F1);
+             RegisterAction(ActionToggleHud, Key.F4);
+             RegisterAction(ActionToggleLog, Key.L, ctrl: true);
+@@ -171,6 +178,11 @@
+
+     private static void BindActions(NHotkeyManager manager)
+     {
++        if (SpireMindCurrentSchema.HudEnabled)
++        {
++            SimGameApi.PushHotkeyPressedBinding(manager, ActionToggleHud, SimAdvisor.Instance.ToggleSpireMindHud);
++            return;
++        }
+         SimGameApi.PushHotkeyPressedBinding(manager, ActionHelp, SimActions.ToggleHelp);
+         SimGameApi.PushHotkeyPressedBinding(manager, ActionToggleHud, SimActions.ToggleHud);
+         SimGameApi.PushHotkeyPressedBinding(manager, ActionToggleLog, SimActions.ToggleLog);
+--- a/spire-mentor-mod/SimHud.cs
++++ b/spire-mentor-mod/SimHud.cs
+@@ -476,7 +476,7 @@
+     public float DY;
+ }
+
+-internal sealed class SimHud
++internal sealed partial class SimHud
+ {
+     public static readonly SimHud Instance = new();
+
+@@ -536,6 +536,7 @@
+     /// option nodes get the highlight rings (null in combat).</summary>
+     public void ShowAdvice(SimAdvice advice, Player? player, SimScreenDecision? decision = null)
+     {
++        if (SpireMindCurrentSchema.HudEnabled) return;
+         RunOnMainThread(() =>
+         {
+             _latestDecision = decision;
+@@ -880,7 +881,7 @@
+         }
+     }
+
+-    private bool HudVisible => SpireMentorModConfig.ShowHud && SimRuntime.Mode != SimMode.Off;
++    private bool HudVisible => (SpireMindCurrentSchema.HudEnabled || SpireMentorModConfig.ShowHud) && SimRuntime.Mode != SimMode.Off;
+
+     private void RefreshStatusAndVisibility(string? note = null)
+     {
+@@ -2266,7 +2267,7 @@
+             {
+                 Name = "SpireMentorAdvicePanel",
+                 Position = new Vector2(PanelLeft, ChipFallbackTop + ChipToPanelGap),
+-                CustomMinimumSize = new Vector2(PanelWidth, 0f),
++                CustomMinimumSize = new Vector2(SpireMindCurrentSchema.HudEnabled ? 310f : PanelWidth, 0f),
+                 MouseFilter = Control.MouseFilterEnum.Ignore,
+                 Visible = false,
+             };
+@@ -2396,6 +2397,11 @@
+                 return;
+             }
+
++            if (SpireMindCurrentSchema.HudEnabled)
++            {
++                _advicePanel.Position = SimToolbar.SpireMindDock(_advicePanel);
++                return;
++            }
+             Vector2 want;
+             if (SimToolbar.Instance.UndockedRect() is { } toolbar)
+             {
+--- a/spire-mentor-mod/SimMode.cs
++++ b/spire-mentor-mod/SimMode.cs
+@@ -69,6 +69,7 @@
+         get => (SimMode)Volatile.Read(ref _mode);
+         set
+         {
++            if (SpireMindCurrentSchema.HudEnabled && value == SimMode.Autopilot) return;
+             if (Interlocked.Exchange(ref _mode, (int)value) == (int)value)
+             {
+                 return;
+@@ -108,6 +109,7 @@
+     /// per actual change.</summary>
+     public static void SetModeAndStyle(SimMode mode, AdviceStyle style)
+     {
++        if (SpireMindCurrentSchema.HudEnabled && mode == SimMode.Autopilot) return;
+         // Style first: the mode flip is what subscribers react to, and it
+         // must already see the style it lands in.
+         bool styleChanged = Interlocked.Exchange(ref _style, (int)style) != (int)style;
+@@ -151,7 +153,7 @@
+     public static bool AdvisorAutoplayArmed
+     {
+         get => Volatile.Read(ref _advisorAutoplayArmed) != 0;
+-        set => Volatile.Write(ref _advisorAutoplayArmed, value ? 1 : 0);
++        set => Volatile.Write(ref _advisorAutoplayArmed, !SpireMindCurrentSchema.HudEnabled && value ? 1 : 0);
+     }
+
+     /// <summary>
+--- a/spire-mentor-mod/SimRestore.cs
++++ b/spire-mentor-mod/SimRestore.cs
+@@ -63,6 +63,7 @@
+     /// </summary>
+     internal static async Task ReloadRunFromSave(SerializableRun save)
+     {
++        if (SpireMindCurrentSchema.HudEnabled) return;
+         if (SimMp.IsMultiplayer)
+         {
+             throw new InvalidOperationException("a co-op run cannot be reloaded as single-player");
+@@ -85,11 +86,13 @@
+     /// </summary>
+     public static void RequestRestore(string snapshotId)
+     {
++        if (SpireMindCurrentSchema.HudEnabled) return;
+         Callable.From(() => TaskHelper.RunSafely(RestoreAsync(snapshotId))).CallDeferred();
+     }
+
+     private static async Task RestoreAsync(string snapshotId)
+     {
++        if (SpireMindCurrentSchema.HudEnabled) return;
+         if (SimMp.IsMultiplayer)
+         {
+             Fail(snapshotId, "restore_multiplayer", SimMp.RefusedMessage("Rewind"));
+--- a/spire-mentor-mod/SimScreenAdvice.cs
++++ b/spire-mentor-mod/SimScreenAdvice.cs
+@@ -308,6 +308,10 @@
+     }
+
+     /// <summary>True while the map screen is on top of everything else.</summary>
++    internal static bool SpireMindRewardIsTop(GodotObject reward) =>
++        NOverlayStack.Instance is { } stack && GodotObject.IsInstanceValid(stack) &&
++        ReferenceEquals(SafePeek(stack), reward);
++
+     private static bool IsMapUp() => LiveMap() is { IsOpen: true } map && map.IsVisibleInTree();
+
+     private static readonly TravelGuard Travel = new();
+--- a/spire-mentor-mod/SimToolbar.cs
++++ b/spire-mentor-mod/SimToolbar.cs
+@@ -289,8 +289,12 @@
+     // Build
+     // ------------------------------------------------------------------
+
++    internal static Vector2 SpireMindDock(Control panel) =>
++        new(16f, SimTopBarLayout.SafeTopY(panel) + 12f);
++
+     private bool EnsureBuilt()
+     {
++        if (SpireMindCurrentSchema.HudEnabled) return false;
+         if (_layer != null && GodotObject.IsInstanceValid(_layer))
+         {
+             return true;
+--- a/spire-mentor-mod/SpireMindLease.cs
++++ b/spire-mentor-mod/SpireMindLease.cs
+@@ -9,6 +9,13 @@
+     private long _sequence;
+     private bool _withdrawn;
+     public long Connection => connection;
++    internal string RequestId => requestId;
++    internal long StateId => stateId;
++    internal object? Screen => screen;
++
++    internal bool DisplayMatches(long currentConnection, long currentEpoch, object? currentScreen, string? currentKey) =>
++        !_withdrawn && connection > 0 && connection == currentConnection && epoch == currentEpoch &&
++        ReferenceEquals(screen, currentScreen) && key == currentKey;
+
+     public static bool OptedIn(JsonElement root) =>
+         root.TryGetProperty("capabilities", out JsonElement caps) && caps.ValueKind == JsonValueKind.Object &&
+@@ -17,8 +24,7 @@
+
+     public string? Confirm(long currentConnection, long currentEpoch, object? currentScreen, string? currentKey)
+     {
+-        if (_withdrawn || connection <= 0 || connection != currentConnection || epoch != currentEpoch ||
+-            !ReferenceEquals(screen, currentScreen) || key != currentKey)
++        if (!DisplayMatches(currentConnection, currentEpoch, currentScreen, currentKey))
+             return null;
+         return JsonSerializer.Serialize(new { type = "spiremind_confirm", request_id = requestId,
+             state_id = stateId, lease_seq = ++_sequence });

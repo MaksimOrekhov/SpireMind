@@ -73,3 +73,53 @@ for (int i = 0; i < 22; i++)
 frameB["player"]!["powers"]![0]!["vars"]!["SelfDamage"] = 3;
 Check(nativeLease.Confirm(4, 18, null, SpireMindCurrent.Key(frameB)) is null, "changed current counter invalidates advice");
 Console.WriteLine("Native current-state producer checks passed");
+
+const string hud = """
+    {"action":"spiremind_hud","version":1,"request_id":"a4","state_id":11,"status":"ok",
+     "context":"combat","receive_to_result_ms":35,"forward_ms":8,
+     "suggestions":[{"display_kind":"card","hand_index":0,"instance_id":10,"card_id":"BASH",
+                     "enemy_index":1,"combat_id":3,"policy_probability":0.8},
+                    {"display_kind":"end_turn","policy_probability":0.2}]}
+    """;
+var result = SpireMindHudPacket.Parse(Read(hud)) ?? throw new Exception("missing HUD result");
+Check(result.Matches(7, 7, "a4", 11), "HUD result is correlated");
+Check(!result.Matches(7, 8, "a4", 11), "old connection discarded");
+Check(!result.Matches(7, 7, "a5", 12), "old state discarded");
+Check(SpireMindHudPacket.Parse(Read(hud.Replace("\"instance_id\":10,", ""))) is null, "card identity required");
+Check(SpireMindHudPacket.Parse(Read(hud.Replace("\"combat_id\":3,", ""))) is null, "target identity required");
+Check(SpireMindHudPacket.Parse(Read(hud.Replace("0.8", "1.8"))) is null, "policy probability range");
+Check(SpireMindHudPacket.Parse(Read(hud.Replace("\"version\":1", "\"version\":2"))) is null, "unknown HUD version");
+
+foreach ((string context, string item) in new[]
+{
+    ("combat", """{"display_kind":"potion","slot":2,"potion_id":"BLOCK_POTION"}"""),
+    ("combat", """{"display_kind":"end_turn"}"""),
+    ("map", """{"display_kind":"move","row":3,"col":2}"""),
+    ("card_reward", """{"display_kind":"reward_card","offer_index":1,"card_id":"BASH"}"""),
+    ("card_reward", """{"display_kind":"skip"}"""),
+})
+{
+    var forced = Read($$"""
+        {"action":"spiremind_hud","version":1,"request_id":"a5","state_id":12,"status":"forced",
+         "context":"{{context}}","receive_to_result_ms":4,"suggestions":[{{item}}]}
+        """);
+    Check(SpireMindHudPacket.Parse(forced)?.Suggestions?[0].PolicyProbability is null &&
+          SpireMindHudPacket.Parse(forced) is not null, "unscored forced HUD option");
+}
+Check(SpireMindHudPacket.ReadOnlyVerb(Read(hud)) == "spiremind_hud", "display route");
+Check(SpireMindHudPacket.ReadOnlyVerb(Read("""{"action":"ping"}""")) == "ping", "heartbeat route");
+Check(SpireMindHudPacket.ReadOnlyVerb(Read("""
+    {"action":"advice","capabilities":{"spiremind_lease":1,"spiremind_hud":1},
+     "advice":{"hand_back":"SpireMind read-only"}}
+    """)) == "advice", "observer ACK route");
+Check(SpireMindHudPacket.ReadOnlyVerb(Read("""
+    {"action":"advice","capabilities":{"spiremind_lease":1},"advice":{"hand_back":"x","best":{"action":"play"}}}
+    """)) == "", "legacy executable advice is rejected");
+foreach (string verb in new[] { "restore", "rewind", "snapshot_restore", "combat_undo", "coach", "play",
+                               "choose", "potion", "end_turn", "autoplay", "autopilot", "autobattle", "restart" })
+    Check(SpireMindHudPacket.ReadOnlyVerb(Read($$"""{"action":"{{verb}}"}""")) == "", $"read-only route blocks {verb}");
+var clear = SpireMindHudPacket.Parse(Read("""
+    {"action":"spiremind_hud","version":1,"request_id":"a4","state_id":11,"status":"clear"}
+    """)) ?? throw new Exception("missing clear");
+Check(!clear.Matches(7, 7, "a5", 12), "late clear cannot affect next result");
+Console.WriteLine("HUD message and read-only route checks passed");
