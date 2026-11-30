@@ -545,6 +545,25 @@ mod tests {
     }
 
     #[test]
+    fn native_allchar_projects_ambergris_using_the_legal_action() {
+        let _scope = sts2_e2e::build::Scope::enter(BUILD);
+        let mut rm = opening_combat(CharacterId::Silent);
+        let fight = rm.combat.as_mut().unwrap();
+        fight.player.potions.clear();
+        fight.player.potion_slot_indices.clear();
+        fight.player.potions.push(sts2_core::PotionKind::Ambergris);
+        fight.player.potion_slot_indices.push(0);
+        let frame = advisor::allchar_frame(&rm, rm.combat.as_ref().unwrap()).unwrap();
+        assert_eq!(frame["potions"][0]["target_type"], "None");
+        let obs = native_current::sanitize(&frame).unwrap();
+        let rebuilt = engine::reconstruct(&obs).unwrap();
+        let (_, actions) = engine::checked_actions(&obs, &rebuilt).unwrap();
+        assert!(actions.iter().any(|a| a["action"]["kind"] == "potion"
+            && a["action"]["slot"] == 0
+            && a["action"]["target"].is_null()));
+    }
+
+    #[test]
     #[ignore = "requires both checked original checkpoints"]
     fn allchar_model_smoke_real_instinct_all_contexts() {
         let _scope = sts2_e2e::build::Scope::enter(BUILD);

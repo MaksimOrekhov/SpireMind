@@ -210,7 +210,8 @@ fn stock_board(
 
 pub(super) fn allchar_frame(rm: &RunManager, cs: &CombatState) -> Result<Value> {
     use sts2_core::CharacterId;
-    let mut frame = stock_board(rm, cs, &emit::legal_actions(cs), 0)?;
+    let actions = emit::legal_actions(cs);
+    let mut frame = stock_board(rm, cs, &actions, 0)?;
     seedless(&mut frame);
     frame["native_current"] = json!(super::native_current::VERSION);
     let available = frame["available_actions"]
@@ -298,6 +299,20 @@ pub(super) fn allchar_frame(rm: &RunManager, cs: &CombatState) -> Result<Value> 
     }
     let targets = BoardTargets::of(cs);
     for potion in frame["potions"].as_array_mut().into_iter().flatten() {
+        // The target registry omits some potions whose actual legal action
+        // explicitly has no target (Ambergris). Trust the action emitter in
+        // this simulator projection. The live game still provides its own witness.
+        if potion["target_type"] == "Unknown" && potion["can_use"] == true {
+            let slot = &potion["slot"];
+            let mut eligible = rows(&actions)
+                .iter()
+                .filter(|a| a["action"] == "drink_potion" && a["slot"] == *slot);
+            if eligible.clone().next().is_some()
+                && eligible.all(|a| a.get("target_index").is_some_and(Value::is_null))
+            {
+                potion["target_type"] = json!("None");
+            }
+        }
         if let Some(indices) = potion.get_mut("valid_target_indices") {
             *indices = json!(
                 rows(indices)
