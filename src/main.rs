@@ -105,6 +105,13 @@ enum Mode {
         steps_per_run: u32,
         #[arg(long, default_value_t = 641020, value_parser = clap::value_parser!(i64).range(0..simulation::SEED_LIMIT - 11000))]
         first_seed: i64,
+        /// Repeat a single character's strata.
+        #[arg(long)]
+        character: Option<String>,
+        #[arg(long, value_parser = clap::value_parser!(u8).range(1..=3))]
+        act: Option<u8>,
+        #[arg(long, value_parser = clap::value_parser!(u8).range(0..=10))]
+        ascension: Option<u8>,
     },
     /// Compare both possible Ruined Helmet latch values in bounded offline fixtures.
     UncertaintyPoc,
@@ -192,11 +199,29 @@ fn run(cli: Cli) -> Result<(Value, bool)> {
             seeds_per_act,
             steps_per_run,
             first_seed,
+            character,
+            act,
+            ascension,
         } => {
             model::check_build(cli.game_version.as_deref().unwrap_or(BUILD.as_str()))?;
             let mut models = model::LiveModels::new(net, cli.allchar_weights);
+            let character = character
+                .as_deref()
+                .map(|c| {
+                    sts2_e2e::env::parse_character_for(c, BUILD)
+                        .map_err(|e| Failure::new("unsupported_run", e))
+                })
+                .transpose()?;
             Ok((
-                live::allchar::run(&mut models, seeds_per_act, steps_per_run, first_seed)?,
+                live::allchar::run(
+                    &mut models,
+                    seeds_per_act,
+                    steps_per_run,
+                    first_seed,
+                    character,
+                    act,
+                    ascension,
+                )?,
                 true,
             ))
         }

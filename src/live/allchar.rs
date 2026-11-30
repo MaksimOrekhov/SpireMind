@@ -365,14 +365,25 @@ pub(crate) fn run(
     seeds_per_act: u8,
     steps: u32,
     first_seed: i64,
+    only_character: Option<CharacterId>,
+    only_act: Option<u8>,
+    only_ascension: Option<u8>,
 ) -> Result<Value> {
     let _scope = sts2_e2e::build::Scope::enter(BUILD);
     let mut characters = Vec::new();
     for &character in sts2_e2e::env::characters_for(BUILD) {
+        if only_character.is_some_and(|chosen| character != chosen) {
+            continue;
+        }
         let net = models.selected(character)?;
         let mut cohorts = Vec::new();
-        for ascension in [0, 3, 10] {
-            for act in 1..=3 {
+        let ascensions = if only_ascension.is_some() {
+            only_ascension.as_slice()
+        } else {
+            &[0, 3, 10]
+        };
+        for &ascension in ascensions {
+            for act in (1..=3).filter(|act| only_act.is_none_or(|a| *act == a)) {
                 let mut cohort = Cohort::default();
                 let mut seen = BTreeSet::new();
                 for offset in 0..seeds_per_act {
@@ -487,6 +498,49 @@ mod tests {
                 }
                 _ => unreachable!(),
             }
+        }
+    }
+
+    #[test]
+    fn native_allchar_void_form_uses_its_own_tally() {
+        use sts2_core::{
+            Power, PowerUid, combat_loop::void_form_cards_played_this_turn, powers::PowerKind,
+        };
+
+        let _scope = sts2_e2e::build::Scope::enter(BUILD);
+        let mut rm = opening_combat(CharacterId::Regent);
+        let source = rm.combat.as_mut().unwrap();
+        let id = std::num::NonZeroU32::new(77).unwrap();
+        source.powers.push(Power::new(id, PowerKind::VoidForm, 2));
+        source.player.powers.push(PowerUid(id));
+        for played in [0, 1, 2] {
+            let source = rm.combat.as_mut().unwrap();
+            source
+                .powers
+                .iter_mut()
+                .find(|p| p.id == id)
+                .unwrap()
+                .counter = played;
+            let mut frame = advisor::allchar_frame(&rm, rm.combat.as_ref().unwrap()).unwrap();
+            let obs = native_current::sanitize(&frame).unwrap();
+            let rebuilt = engine::reconstruct(&obs).unwrap();
+            engine::checked_actions(&obs, &rebuilt).unwrap();
+            assert_eq!(
+                void_form_cards_played_this_turn(rebuilt.combat.as_ref().unwrap()),
+                played
+            );
+            let power = frame["player"]["powers"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|p| p["id"] == "VOID_FORM")
+                .unwrap();
+            power.as_object_mut().unwrap().remove("vars");
+            let obs = native_current::sanitize(&frame).unwrap();
+            assert_eq!(
+                engine::reconstruct(&obs).err().unwrap().code,
+                "native_current_void_form"
+            );
         }
     }
 

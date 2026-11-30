@@ -71,12 +71,15 @@ const string canonicalCombat = """
 Check(admitted == canonicalCombat, "streamed combat projection preserves canonical wire bytes");
 var allchar = SpireMindCurrent.Combat(JsonSerializer.Deserialize<Dictionary<string, object>>("""
     {"type":"advice_request","state_id":43,"request_id":"a43",
-     "run_state":{"character":"REGENT"},"player":{"stars":4,"next_stars":9},"hand":[{"id":"FALLING_STAR","star_cost":0,"persistent_star_cost":2}],
+     "run_state":{"character":"REGENT"},"player":{"stars":4,"next_stars":9,"powers":[{"id":"VOID_FORM","vars":{"VoidFormCardsPlayedThisTurn":2,"future":3}}]},
+     "hand":[{"id":"FALLING_STAR","star_cost":0,"persistent_star_cost":2}],
      "orbs":[{"id":"FROST_ORB","passive_value":2,"evoke_value":5},{"id":"LIGHTNING_ORB","passive_value":3,"evoke_value":8}],
      "orb_capacity":3,"enemies":[],"pets":[{"id":"OSTY","hp":2,"max_hp":5,"block":1,"is_alive":true}],
      "draw_pile":{"cards":[{"id":"HIDDEN_DAGGERS","sly":true,"sly_this_turn":true,"future_result":99}]}}
     """)!);
 Check(allchar["player"]!["stars"]!.GetValue<int>() == 4 && allchar["player"]!["next_stars"] is null, "only current stars");
+Check(allchar["player"]!["powers"]![0]!["vars"]!["VoidFormCardsPlayedThisTurn"]!.GetValue<int>() == 2
+    && allchar["player"]!["powers"]![0]!["vars"]!["future"] is null, "only current Void Form play tally");
 Check(allchar["hand"]![0]!["persistent_star_cost"]!.GetValue<int>() == 2, "persistent star cost");
 Check(allchar["orbs"]![0]!["id"]!.GetValue<string>() == "FROST_ORB" && allchar["orb_capacity"]!.GetValue<int>() == 3, "ordered orb belt");
 Check(allchar["pets"]![0]!["max_hp"]!.GetValue<int>() == 5, "Osty current state");

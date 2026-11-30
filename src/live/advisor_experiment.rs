@@ -116,6 +116,7 @@ fn stock_power_vars(board: &mut Value, wire: &Value) {
             "POSSESS_STRENGTH" | "POSSESS_SPEED" => "Stolen",
             "THE_BOMB" => "Damage",
             "PAINFUL_STABS" => "ExtraMultiClawCount",
+            "VOID_FORM" => "VoidFormCardsPlayedThisTurn",
             _ => continue,
         };
         p["vars"][key] = native["counter"].clone();

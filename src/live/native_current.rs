@@ -97,6 +97,40 @@ fn import_sly(board: &Value, wire: &mut Value) {
     }
 }
 
+fn import_void_form(board: &Value, wire: &mut Value) -> Result<()> {
+    let missing = || {
+        fail(
+            "native_current_void_form",
+            "Missing current Void Form instance tally",
+        )
+    };
+    let void_form =
+        |p: &Value, key: &str| matches!(norm_id(&p[key]).as_str(), "VOIDFORM" | "VOIDFORMPOWER");
+    let mut counters = list(&board["player"], "powers", 64)?
+        .iter()
+        .filter(|p| void_form(p, "id"))
+        .map(|power| {
+            number(
+                &power["vars"],
+                "VoidFormCardsPlayedThisTurn",
+                i32::MAX as u64,
+            )
+            .map_err(|_| missing())
+        });
+    for power in wire["player"]["powers"]
+        .as_array_mut()
+        .into_iter()
+        .flatten()
+        .filter(|p| void_form(p, "name"))
+    {
+        power["counter"] = json!(counters.next().ok_or_else(missing)??);
+    }
+    if counters.next().is_some() {
+        return Err(missing());
+    }
+    Ok(())
+}
+
 fn verify_character_state(
     board: &Value,
     fight: &CombatState,
@@ -539,6 +573,7 @@ pub(super) fn reconstruct(board: &Value, rm: &mut RunManager) -> Result<()> {
         return Err(fail("native_current_board_warning", warnings.join(" | ")));
     }
     import_sly(&current, &mut wire);
+    import_void_form(&current, &mut wire)?;
     let mirror = combat_mirror::build_state(&wire)
         .map_err(|e| fail("native_current_mirror", e.to_string()))?;
     // The pinned wire parser uses zero as its missing-damage sentinel.

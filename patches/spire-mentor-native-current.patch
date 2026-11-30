@@ -133,6 +133,22 @@ diff --git a/spire-mentor-mod/SimStateExtractor.cs b/spire-mentor-mod/SimStateEx
 +                        && potion.Owner.CanUseOrRemovePotions
 +                        && (targetType != TargetType.AnyEnemy || validTargets?.Count > 0)
 +                    : potion.Usage != PotionUsage.Automatic,
+@@ -1145,5 +1157,12 @@
+             var vars = power.DynamicVars?.Values;
+-            if (vars == null) return null;
+             var d = new Dictionary<string, object?>();
+-            foreach (var dv in vars)
+-                d[dv.Name] = (int)dv.BaseValue;
++            if (vars != null)
++                foreach (var dv in vars)
++                    d[dv.Name] = (int)dv.BaseValue;
++            // This is the current power instance's completed-play tally.
++            const System.Reflection.BindingFlags InstanceFields = System.Reflection.BindingFlags.Instance
++                | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic;
++            if (power.GetType().Name == "VoidFormPower"
++                && typeof(PowerModel).GetField("_internalData", InstanceFields)?.GetValue(power) is object voidData
++                && voidData.GetType().GetField("cardsPlayedThisTurn", InstanceFields)?.GetValue(voidData) is int played)
++                d["VoidFormCardsPlayedThisTurn"] = played;
 @@ -1278 +1286 @@
 -    private static void AppendMonsterHiddenState(Dictionary<string, object?> d, MonsterModel? m)
 +    private static void AppendMonsterHiddenState(Dictionary<string, object?> d, MonsterModel? m, bool nativeCurrent)

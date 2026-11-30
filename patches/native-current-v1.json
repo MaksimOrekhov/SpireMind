@@ -63,7 +63,7 @@
   "power": { "id": "s", "name": "s", "amount": "i", "display_amount": "i", "vars": "power_vars" },
   "power_vars": {
     "SelfDamage": "i", "HasGainedBlockThisTurn": "i", "Facing": "i", "Block": "i",
-    "Stolen": "i", "Damage": "i", "ExtraMultiClawCount": "i"
+    "Stolen": "i", "Damage": "i", "ExtraMultiClawCount": "i", "VoidFormCardsPlayedThisTurn": "i"
   },
   "relic": {
     "id": "s", "name": "s", "counter": "i", "stack_count": "i", "is_wax": "b", "is_melted": "b", "status": "s"
