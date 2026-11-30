@@ -1,0 +1,98 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace SpireMentor;
+
+// The display DTO has no executable action, callback, or upstream SimBestAction.
+internal sealed record SpireMindSuggestion(
+    string DisplayKind, int? HandIndex, long? InstanceId, string? CardId, int? EnemyIndex,
+    long? CombatId, int? OfferIndex, int? Slot, string? PotionId, int? Row, int? Col,
+    double? PolicyProbability)
+{
+    public bool IsValid(string? context, bool forced) =>
+        (forced ? PolicyProbability == null : PolicyProbability is >= 0 and <= 1) &&
+        ((EnemyIndex == null && CombatId == null) ||
+         (context == "combat" && (DisplayKind is "card" or "potion") && EnemyIndex >= 0 && CombatId >= 0)) &&
+        (context, DisplayKind) switch
+        {
+            ("combat", "card") => HandIndex >= 0 && InstanceId > 0 && !string.IsNullOrEmpty(CardId),
+            ("combat", "potion") => Slot >= 0 && !string.IsNullOrEmpty(PotionId),
+            ("combat", "end_turn") or ("card_reward", "skip") => true,
+            ("card_reward", "reward_card") => OfferIndex >= 0 && !string.IsNullOrEmpty(CardId),
+            ("map", "move") => Row >= 0 && Col >= 0,
+            _ => false,
+        };
+}
+
+internal sealed record SpireMindHudPacket(
+    string Action, int Version, string RequestId, long StateId, string Status,
+    string? Context, SpireMindSuggestion[]? Suggestions, double? ReceiveToResultMs,
+    double? ForwardMs, string? Reason, long? ReceivedQpc)
+{
+    internal const int WireVersion = 1;
+    private static readonly JsonSerializerOptions Wire = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
+        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
+    };
+
+    internal bool Matches(long generation, long expectedGeneration, string request, long state) =>
+        generation > 0 && generation == expectedGeneration && RequestId == request && StateId == state;
+
+    internal static bool IsVersion(JsonElement root) =>
+        root.TryGetProperty("capabilities", out var caps) && caps.ValueKind == JsonValueKind.Object &&
+        caps.TryGetProperty("spiremind_hud", out var v) && v.ValueKind == JsonValueKind.Number &&
+        v.TryGetInt32(out int version) && version == WireVersion;
+
+    // The reader in this build can route exactly three messages. In particular,
+    // no restore, workbench, coach, or action frame reaches the stock dispatch.
+    internal static string ReadOnlyVerb(JsonElement? root)
+    {
+        if (root is not { } json || json.ValueKind != JsonValueKind.Object ||
+            !json.TryGetProperty("action", out var value) || value.ValueKind != JsonValueKind.String)
+            return "";
+        return value.GetString() switch
+        {
+            "ping" => "ping",
+            "spiremind_hud" => "spiremind_hud",
+            "advice" when SpireMindLease.OptedIn(json) &&
+                json.TryGetProperty("advice", out var ack) && ack.ValueKind == JsonValueKind.Object &&
+                ack.EnumerateObject().All(entry => entry.Name == "hand_back" &&
+                    entry.Value.ValueKind == JsonValueKind.String) &&
+                ack.TryGetProperty("hand_back", out _) => "advice",
+            _ => "",
+        };
+    }
+
+    internal static SpireMindHudPacket? Parse(JsonElement json)
+    {
+        try
+        {
+            var packet = json.Deserialize<SpireMindHudPacket>(Wire);
+            if (packet == null || packet.Action != "spiremind_hud" || packet.Version != WireVersion ||
+                packet.StateId <= 0 || packet.RequestId is not { Length: > 1 and <= 21 } id || id[0] != 'a' ||
+                !long.TryParse(id[1..], out long request) || request <= 0 || id != $"a{request}")
+                return null;
+            if (packet.Status == "clear")
+                return packet.Suggestions == null ? packet : null;
+            if (packet.Context is not ("combat" or "card_reward" or "map") ||
+                packet.ReceiveToResultMs is not >= 0 || packet.ForwardMs is < 0 ||
+                packet.Suggestions == null || packet.ReceivedQpc is <= 0)
+                return null;
+            return packet.Status switch
+            {
+                "blocked" when packet.Suggestions.Length == 0 &&
+                    packet.Reason is { Length: > 0 and <= 64 } => packet,
+                "forced" when packet.Suggestions.Length == 1 &&
+                    packet.Suggestions[0]?.IsValid(packet.Context, true) == true => packet,
+                "ok" when packet.Suggestions.Length is >= 1 and <= 3 &&
+                    packet.Suggestions.All(item => item?.IsValid(packet.Context, false) == true) => packet,
+                _ => null,
+            };
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+}

@@ -1,0 +1,65 @@
+--- a/spire-mentor-mod/SimAdvisor.cs
++++ b/spire-mentor-mod/SimAdvisor.cs
+@@ -422,6 +422,7 @@
+     /// sent. Bounds the guard so a genuine zero-energy turn still gets
+     /// advice.</summary>
+     private int _unsettledRetries;
++    private bool _nativeSettlePending;
+
+     private const int MaxUnsettledRetries = 8;
+
+@@ -618,6 +619,8 @@
+         try
+         {
+             SimScreenDecision? current = SimScreenAdvice.Describe();
++            if (current != null)
++                _nativeSettlePending = false;
+             GodotObject? screen = current?.Screen;
+             // Node identity is NOT enough to tell one decision from the next:
+             // the map, the shop and the event room are the run's own
+@@ -650,6 +653,12 @@
+                 {
+                     _adviceDeferredNoClient = false;
+                     Logger.Log("[SimAdvisor] Advisor connected; re-requesting advice for the current decision.");
++                    ScheduleAdvice();
++                }
++                else if (_nativeSettlePending && current == null)
++                {
++                    // A play can remain in the pile after the queue's idle edge.
++                    // Recheck on the regular poll if no game event wakes us first.
+                     ScheduleAdvice();
+                 }
+                 else
+@@ -1326,6 +1335,7 @@
+     {
+         try
+         {
++            _nativeSettlePending = false;
+             if (SimRuntime.Mode != SimMode.Advisor)
+             {
+                 return;
+@@ -1376,7 +1386,15 @@
+                 return;
+             }
+
+-            if (SpireMindCurrentSchema.Enabled && SimMp.PlayerCount != 1) return;
++            if (SpireMindCurrentSchema.Enabled)
++            {
++                if (SimMp.PlayerCount != 1) return;
++                if (!SpireMindCurrent.IsSettled(player.PlayerCombatState?.PlayPile?.Cards.Count))
++                {
++                    _nativeSettlePending = true;
++                    return;
++                }
++            }
+             Dictionary<string, object>? state = SimCombatHandler.BuildCombatState(player, SpireMindCurrentSchema.Enabled);
+             if (state == null)
+             {
+@@ -3271,6 +3289,7 @@
+             RunState? run = RunManager.Instance.DebugOnlyGetState();
+             Player? player = LocalContext.GetMe(run);
+             if (SimMp.PlayerCount != 1 || player == null ||
++                !SpireMindCurrent.IsSettled(player.PlayerCombatState?.PlayPile?.Cards.Count) ||
+                 SimCombatHandler.BuildCombatState(player, nativeCurrent: true, stamp: false) is not { } state)
+                 return null;
+             state["type"] = "advice_request";

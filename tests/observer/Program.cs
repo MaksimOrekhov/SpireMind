@@ -1,0 +1,163 @@
+using System.Text.Json;
+using SpireMentor;
+
+static void Check(bool condition, string name)
+{
+    if (!condition)
+        throw new InvalidOperationException(name);
+}
+
+static JsonElement Read(string json) => JsonSerializer.Deserialize<JsonElement>(json);
+
+Check(SpireMindLease.OptedIn(Read("""{"capabilities":{"spiremind_lease":1}}""")), "explicit lease opt-in");
+Check(!SpireMindLease.OptedIn(Read("""{"capabilities":{"spiremind_lease":2}}""")), "unknown protocol");
+Check(!SpireMindLease.OptedIn(Read("""{"capabilities":{"spiremind_lease":"1"}}""")), "invalid protocol");
+Check(!SpireMindLease.OptedIn(Read("""{"action":"ping"}""")), "ordinary heartbeat");
+var screen = new object();
+var lease = new SpireMindLease(3, "a8", 20, 9, screen, "map:rows");
+for (int i = 1; i <= 24; i++)
+{
+    var frame = Read(lease.Confirm(3, 9, screen, "map:rows") ?? throw new Exception("missing pulse"));
+    Check(frame.GetProperty("type").GetString() == "spiremind_confirm", "message type");
+    Check(frame.GetProperty("request_id").GetString() == "a8", "request identity");
+    Check(frame.GetProperty("state_id").GetInt32() == 20, "state identity");
+    Check(frame.GetProperty("lease_seq").GetInt32() == i, "monotonic sequence");
+}
+Check(lease.Confirm(4, 9, screen, "map:rows") is null, "connection changed");
+Check(lease.Confirm(3, 10, screen, "map:rows") is null, "board changed");
+Check(lease.Confirm(3, 9, new object(), "map:rows") is null, "screen replaced");
+Check(lease.Confirm(3, 9, screen, "map:other") is null, "visible options changed");
+Check(lease.Confirm(3, 9, null, null) is null, "screen closed or hidden");
+var withdrawal = Read(lease.Withdraw());
+Check(withdrawal.GetProperty("type").GetString() == "spiremind_withdraw", "withdrawal");
+Check(withdrawal.GetProperty("state_id").GetInt32() == 20, "withdrawn identity");
+Check(lease.Confirm(3, 9, screen, "map:rows") is null, "withdrawal cannot be revived");
+var combat = new SpireMindLease(3, "a9", 21, 12, null, "combat_action");
+Check(combat.Confirm(3, 12, null, "combat_action") is not null, "settled combat");
+Check(combat.Confirm(3, 13, null, "combat_action") is null, "combat epoch changed with the screen still open");
+Check(combat.Confirm(3, 12, null, null) is null, "combat actions disabled");
+Console.WriteLine("Observer lease checks passed");
+
+const string input = """
+    {"type":"advice_request","state_id":42,"request_id":"a42","seed":"hidden",
+     "rng":{"run_seed":17},"run_state":{"gold":5,"future_rewards":["hidden"]},
+     "player":{"energy":3,"powers":[{"id":"CRIMSON_MANTLE","vars":{"SelfDamage":2,"rng":99}}]},
+     "hand":[{"id":"BASH","combat_vars":{"return_if_played_round":2,"future_result":99}}],
+     "draw_pile":{"count":2,"cards":[{"id":"BASH","uid":17,"stable_idx":1},{"id":"ANGER","uid":28,"stable_idx":2}],"pinned_top":[17]},
+     "enemies":[{"id":"NIBBIT","next_move_id":"CURRENT","forecast":["hidden"],
+                 "ai":{"performed":true,"forced_next":"hidden","log":["hidden"]},
+                 "intents":[{"intent_type":"Attack","damage":5,"forecast":"hidden"}]}]}
+    """;
+var frameA = SpireMindCurrent.Combat(JsonSerializer.Deserialize<Dictionary<string, object>>(input)!);
+var frameB = SpireMindCurrent.Combat(JsonSerializer.Deserialize<Dictionary<string, object>>(
+    input.Replace("hidden", "changed").Replace("a42", "a43").Replace(":42", ":43")
+        .Replace("""{"id":"BASH","uid":17,"stable_idx":1},{"id":"ANGER","uid":28,"stable_idx":2}""",
+                 """{"id":"ANGER","uid":111,"stable_idx":1},{"id":"BASH","uid":222,"stable_idx":2}"""))!);
+Check(frameA["native_current"]!.GetValue<int>() == 1, "native contract version");
+Check(frameA["enemies"]![0]!["current_move"]!.GetValue<string>() == "CURRENT", "current rolled move preserved");
+Check(frameA["enemies"]![0]!["completed_move_flags"]!["performed"]!.GetValue<bool>(), "completed move flag preserved");
+Check(frameA["player"]!["powers"]![0]!["vars"]!["SelfDamage"]!.GetValue<int>() == 2, "current counter preserved");
+Check(frameA["hand"]![0]!["combat_vars"]!["return_if_played_round"]!.GetValue<int>() == 2, "current card parameter preserved");
+var firstCard = new object();
+var secondCard = new object();
+Check(SpireMindCurrent.HandInstance(firstCard) == SpireMindCurrent.HandInstance(firstCard), "same card instance");
+Check(SpireMindCurrent.HandInstance(firstCard) != SpireMindCurrent.HandInstance(secondCard), "different card instances");
+Check(SpireMindCurrent.IsSettled(0), "empty play pile is settled");
+Check(!SpireMindCurrent.IsSettled(1) && !SpireMindCurrent.IsSettled(null), "resolving or unobserved play pile cannot request or confirm advice");
+string admitted = frameA.ToJsonString();
+const string canonicalCombat = """
+    {"type":"advice_request","state_id":42,"request_id":"a42","run_state":{"gold":5},"player":{"energy":3,"powers":[{"id":"CRIMSON_MANTLE","vars":{"SelfDamage":2}}]},"hand":[{"id":"BASH","combat_vars":{"return_if_played_round":2}}],"draw_pile":{"count":2,"cards":[{"id":"ANGER"},{"id":"BASH"}]},"enemies":[{"id":"NIBBIT","intents":[{"intent_type":"Attack","damage":5}],"current_move":"CURRENT","completed_move_flags":{"performed":true}}],"native_current":1}
+    """;
+Check(admitted == canonicalCombat, "streamed combat projection preserves canonical wire bytes");
+foreach (string forbidden in new[] { "hidden", "rng", "uid", "stable_idx", "pinned_top", "future_result", "forced_next", "forecast" })
+    Check(!admitted.Contains(forbidden), $"native frame excludes {forbidden}");
+string key = SpireMindCurrent.Key(frameA);
+var escaped = (System.Text.Json.Nodes.JsonObject)frameA.DeepClone();
+escaped["act_name"] = "Карта <&>";
+escaped["room_type"] = null;
+var withoutCorrelation = (System.Text.Json.Nodes.JsonObject)escaped.DeepClone();
+foreach (string field in new[] { "state_id", "request_id", "capabilities" })
+    withoutCorrelation.Remove(field);
+string referenceHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+    System.Text.Encoding.UTF8.GetBytes(withoutCorrelation.ToJsonString())));
+Check(SpireMindCurrent.Key(escaped) == referenceHash, "streamed key matches canonical JSON with escaping and nulls");
+Check(escaped["request_id"]!.GetValue<string>() == "a42", "key does not mutate producer frame");
+Check(SpireMindCurrent.Key(frameB) == key, "future changes and new correlation do not alter confirmation");
+var nativeLease = new SpireMindLease(4, "a42", 42, 18, null, key);
+for (int i = 0; i < 22; i++)
+    Check(nativeLease.Confirm(4, 18, null, SpireMindCurrent.Key(frameB)) is not null, "unchanged native combat pulse");
+frameB["player"]!["powers"]![0]!["vars"]!["SelfDamage"] = 3;
+Check(nativeLease.Confirm(4, 18, null, SpireMindCurrent.Key(frameB)) is null, "changed current counter invalidates advice");
+Console.WriteLine("Native current-state producer checks passed");
+
+var mapNodes = new List<Dictionary<string, object?>>
+{
+    new() { ["index"] = 0, ["row"] = 4, ["col"] = 2, ["type"] = "Monster" },
+    new() { ["index"] = 1, ["row"] = 4, ["col"] = 3, ["type"] = "Elite" },
+};
+var mapWitness = new Dictionary<string, object> { ["floor"] = 4, ["nodes"] = mapNodes };
+var fullMap = new Dictionary<string, object>(mapWitness)
+{
+    ["map"] = new object(),
+    ["run_state"] = new object(),
+    ["state_id"] = 12L,
+};
+const string mapSignature = "map:4:2,4|3,4";
+string? mapKey = SpireMindCurrent.ScreenKey("map_select", mapSignature, fullMap);
+Check(mapKey != null && SpireMindCurrent.ScreenKey("map_select", mapSignature, mapWitness) == mapKey,
+    "map probe and full inference request use the same confirmation key");
+mapNodes[1]["type"] = "RestSite";
+Check(SpireMindCurrent.ScreenKey("map_select", mapSignature, mapWitness) != mapKey,
+    "map probe retires advice when a visible destination changes");
+Check(SpireMindCurrent.ScreenKey("map_select", mapSignature, new()) is null,
+    "map probe remains fail-closed without visible choices");
+
+const string hud = """
+    {"action":"spiremind_hud","version":1,"request_id":"a4","state_id":11,"status":"ok",
+     "context":"combat","receive_to_result_ms":35,"forward_ms":8,
+     "suggestions":[{"display_kind":"card","hand_index":0,"instance_id":10,"card_id":"BASH",
+                     "enemy_index":1,"combat_id":3,"policy_probability":0.8},
+                    {"display_kind":"end_turn","policy_probability":0.2}]}
+    """;
+var result = SpireMindHudPacket.Parse(Read(hud)) ?? throw new Exception("missing HUD result");
+Check(result.Matches(7, 7, "a4", 11), "HUD result is correlated");
+Check(!result.Matches(7, 8, "a4", 11), "old connection discarded");
+Check(!result.Matches(7, 7, "a5", 12), "old state discarded");
+Check(SpireMindHudPacket.Parse(Read(hud.Replace("\"instance_id\":10,", ""))) is null, "card identity required");
+Check(SpireMindHudPacket.Parse(Read(hud.Replace("\"combat_id\":3,", ""))) is null, "target identity required");
+Check(SpireMindHudPacket.Parse(Read(hud.Replace("0.8", "1.8"))) is null, "policy probability range");
+Check(SpireMindHudPacket.Parse(Read(hud.Replace("\"version\":1", "\"version\":2"))) is null, "unknown HUD version");
+
+foreach ((string context, string item) in new[]
+{
+    ("combat", """{"display_kind":"potion","slot":2,"potion_id":"BLOCK_POTION"}"""),
+    ("combat", """{"display_kind":"end_turn"}"""),
+    ("map", """{"display_kind":"move","row":3,"col":2}"""),
+    ("card_reward", """{"display_kind":"reward_card","offer_index":1,"card_id":"BASH"}"""),
+    ("card_reward", """{"display_kind":"skip"}"""),
+})
+{
+    var forced = Read($$"""
+        {"action":"spiremind_hud","version":1,"request_id":"a5","state_id":12,"status":"forced",
+         "context":"{{context}}","receive_to_result_ms":4,"suggestions":[{{item}}]}
+        """);
+    Check(SpireMindHudPacket.Parse(forced)?.Suggestions?[0].PolicyProbability is null &&
+          SpireMindHudPacket.Parse(forced) is not null, "unscored forced HUD option");
+}
+Check(SpireMindHudPacket.ReadOnlyVerb(Read(hud)) == "spiremind_hud", "display route");
+Check(SpireMindHudPacket.ReadOnlyVerb(Read("""{"action":"ping"}""")) == "ping", "heartbeat route");
+Check(SpireMindHudPacket.ReadOnlyVerb(Read("""
+    {"action":"advice","capabilities":{"spiremind_lease":1,"spiremind_hud":1},
+     "advice":{"hand_back":"SpireMind read-only"}}
+    """)) == "advice", "observer ACK route");
+Check(SpireMindHudPacket.ReadOnlyVerb(Read("""
+    {"action":"advice","capabilities":{"spiremind_lease":1},"advice":{"hand_back":"x","best":{"action":"play"}}}
+    """)) == "", "legacy executable advice is rejected");
+foreach (string verb in new[] { "restore", "rewind", "snapshot_restore", "combat_undo", "coach", "play",
+                               "choose", "potion", "end_turn", "autoplay", "autopilot", "autobattle", "restart" })
+    Check(SpireMindHudPacket.ReadOnlyVerb(Read($$"""{"action":"{{verb}}"}""")) == "", $"read-only route blocks {verb}");
+var clear = SpireMindHudPacket.Parse(Read("""
+    {"action":"spiremind_hud","version":1,"request_id":"a4","state_id":11,"status":"clear"}
+    """)) ?? throw new Exception("missing clear");
+Check(!clear.Matches(7, 7, "a5", 12), "late clear cannot affect next result");
+Console.WriteLine("HUD message and read-only route checks passed");

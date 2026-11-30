@@ -1,0 +1,410 @@
+using Godot;
+using MegaCrit.Sts2.Core.AutoSlay.Helpers;
+using MegaCrit.Sts2.Core.Combat;
+using MegaCrit.Sts2.Core.Context;
+using MegaCrit.Sts2.Core.Entities.Cards;
+using MegaCrit.Sts2.Core.Entities.Creatures;
+using MegaCrit.Sts2.Core.Entities.Players;
+using MegaCrit.Sts2.Core.Helpers;
+using MegaCrit.Sts2.Core.Nodes.Screens.Map;
+using MegaCrit.Sts2.Core.Runs;
+using System.Globalization;
+using Stopwatch = System.Diagnostics.Stopwatch;
+
+namespace SpireMentor;
+
+internal sealed partial class SimAdvisor
+{
+    private sealed record HudDelivery(long Connection, SpireMindHudPacket Packet);
+    private HudDelivery? _hudPending;
+    private HudDelivery? _hudCurrent;
+    private SpireMindLease? _hudLease;
+    private ulong _hudConfirmedAt;
+    private bool _hudHidden;
+    private bool _hudDirty = true;
+    private bool _hudConnected;
+    private HudDelivery? _hudAwaitingDraw;
+    private HudDelivery? _hudMeasuredDraw;
+    private HudFrameSample? _hudFrameSample;
+
+    private sealed class HudFrameSample(HudDelivery delivery, bool hidden)
+    {
+        public HudDelivery Delivery { get; } = delivery;
+        public bool Hidden { get; } = hidden;
+        public long Started = Stopwatch.GetTimestamp();
+        public long Last;
+        public readonly List<double> Intervals = new(480);
+    }
+
+    // Socket thread: one immutable frame, no nodes, game models or main-thread work queue.
+    internal void ReceiveSpireMindHud(long connection, SpireMindHudPacket packet)
+    {
+        var delivery = new HudDelivery(connection, packet);
+        while (true)
+        {
+            HudDelivery? old = Volatile.Read(ref _hudPending);
+            if (old != null && (old.Connection > connection ||
+                old.Connection == connection && (old.Packet.StateId > packet.StateId ||
+                    old.Packet.StateId == packet.StateId && old.Packet.Status == "clear")))
+                return;
+            if (Interlocked.CompareExchange(ref _hudPending, delivery, old) == old)
+                return;
+        }
+    }
+
+    internal void ToggleSpireMindHud()
+    {
+        _hudHidden = !_hudHidden;
+        _hudDirty = true;
+        SimHud.Instance.ClearSpireMindHud();
+        _hudFrameSample = _hudCurrent is { Packet.Status: "ok" or "forced" } current
+            ? new HudFrameSample(current, _hudHidden) : null;
+    }
+
+    private void RetireSpireMindHud()
+    {
+        _hudLease = null;
+        _hudCurrent = null;
+        _hudAwaitingDraw = null;
+        _hudMeasuredDraw = null;
+        _hudFrameSample = null;
+        _hudDirty = true;
+        SimHud.Instance.ClearSpireMindHud();
+    }
+
+    private void TickSpireMindHud()
+    {
+        try
+        {
+            var bridge = BridgeServer.Instance;
+            long connection = bridge.ClientGeneration;
+            bool connected = connection != 0;
+            if (connected != _hudConnected)
+            {
+                _hudConnected = connected;
+                _hudDirty = true;
+            }
+            var pending = Volatile.Read(ref _hudPending) != null
+                ? Interlocked.Exchange(ref _hudPending, null)
+                : null;
+            if (pending != null && HudMatches(pending, connection))
+            {
+                if (pending.Packet.Status == "clear")
+                    RetireSpireMindHud();
+                else
+                {
+                    _hudCurrent = pending;
+                    _hudDirty = true;
+                }
+            }
+            if (!_hudDirty && _hudCurrent == null)
+                return;
+            if (_hudHidden)
+                return;
+            RunState? run = RunManager.Instance.DebugOnlyGetState();
+            Player? player = LocalContext.GetMe(run);
+            if (run == null || player == null || SimMp.PlayerCount != 1 ||
+                SimRuntime.Mode != SimMode.Advisor || Engine.GetMainLoop() is not SceneTree { Paused: false })
+            {
+                SimHud.Instance.ClearSpireMindHud();
+                _hudDirty = true;
+                return;
+            }
+            if (_hudCurrent is { } delivery)
+            {
+                if (!HudMatches(delivery, connection) || !connected ||
+                    Time.GetTicksMsec() - _hudConfirmedAt >= 1500 ||
+                    !SpireMindSurfaceActive(delivery.Packet.Context))
+                {
+                    _hudCurrent = null;
+                    _hudDirty = true;
+                }
+                else if (_hudDirty)
+                {
+                    SimScreenDecision? decision = SimScreenAdvice.Describe(mapWitnessOnly: true);
+                    object? screen = decision?.Screen;
+                    string? key = decision != null ? ObserverKey(decision) : CurrentCombatObserverKey();
+                    if (_hudLease!.DisplayMatches(connection, _positionEpoch, screen, key) &&
+                        SimHud.Instance.DrawSpireMindHud(delivery.Packet, player, decision))
+                    {
+                        _hudDirty = false;
+                        if (delivery.Packet.ReceivedQpc != null && !ReferenceEquals(delivery, _hudMeasuredDraw))
+                            _hudAwaitingDraw = delivery;
+                        return;
+                    }
+                    _hudCurrent = null;
+                }
+                else
+                {
+                    return;
+                }
+            }
+            if (_hudDirty)
+            {
+                SimHud.Instance.ShowSpireMindStatus(connected);
+                _hudDirty = false;
+            }
+        }
+        catch (Exception ex)
+        {
+            RetireSpireMindHud();
+            Logger.Log($"[SpireMind] HUD frame discarded: {ex.Message}");
+        }
+    }
+
+    // Godot signals this after updating all viewports, not when the Label is queued.
+    private void RecordSpireMindDraw()
+    {
+        if (_hudAwaitingDraw == null && _hudFrameSample == null)
+            return;
+        long now = Stopwatch.GetTimestamp();
+        if (_hudAwaitingDraw is { } draw)
+        {
+            _hudAwaitingDraw = null;
+            if (!_hudHidden && ReferenceEquals(draw, _hudCurrent) &&
+                draw.Packet.ReceivedQpc is long start && now >= start)
+            {
+                _hudMeasuredDraw = draw;
+                double latency = (now - start) * 1000.0 / Stopwatch.Frequency;
+                Logger.Log(FormattableString.Invariant(
+                    $"[SpireMind] hud_drawn state={draw.Packet.StateId} context={draw.Packet.Context} receive_to_render_ms={latency:F3}"));
+            }
+        }
+        if (_hudFrameSample is not { } sample)
+            return;
+        if (!ReferenceEquals(sample.Delivery, _hudCurrent) || sample.Hidden != _hudHidden)
+        {
+            _hudFrameSample = null;
+            return;
+        }
+        if (!DisplayServer.WindowIsFocused())
+        {
+            _hudFrameSample = null;
+            Logger.Log("[SpireMind] HUD frame sample excluded after focus loss.");
+            return;
+        }
+        if (sample.Last != 0)
+            sample.Intervals.Add((now - sample.Last) * 1000.0 / Stopwatch.Frequency);
+        sample.Last = now;
+        if (now - sample.Started < 5 * Stopwatch.Frequency && sample.Intervals.Count < 2400)
+            return;
+        _hudFrameSample = null;
+        if (sample.Intervals.Count < 10)
+            return;
+        double fps = 1000.0 / sample.Intervals.Average();
+        sample.Intervals.Sort();
+        double p95 = sample.Intervals[(int)Math.Ceiling(sample.Intervals.Count * 0.95) - 1];
+        Logger.Log(FormattableString.Invariant(
+            $"[SpireMind] hud_frame_sample state={sample.Delivery.Packet.StateId} visibility={(sample.Hidden ? "hidden" : "shown")} frames={sample.Intervals.Count} fps={fps:F2} p95_ms={p95:F3}"));
+    }
+
+    private bool HudMatches(HudDelivery delivery, long connection) =>
+        _hudLease is { } lease && ReferenceEquals(lease, _observerLease) && lease.Connection == connection &&
+        delivery.Packet.Matches(delivery.Connection, connection, lease.RequestId, lease.StateId);
+
+    private bool SpireMindSurfaceActive(string? context) => context switch
+    {
+        "combat" => !SimRoomNodes.MapOpen() && !SimRoomNodes.OverlayUp() &&
+            CombatManager.Instance.IsInProgress && !CombatManager.Instance.PlayerActionsDisabled,
+        "map" => _hudLease?.Screen is NMapScreen { IsOpen: true, IsTravelEnabled: true, IsTraveling: false } map &&
+            GodotObject.IsInstanceValid(map) && map.IsVisibleInTree(),
+        "card_reward" => !SimRoomNodes.MapOpen() && _hudLease?.Screen is CanvasItem reward &&
+            GodotObject.IsInstanceValid(reward) && reward.IsVisibleInTree() &&
+            SimScreenAdvice.SpireMindRewardIsTop(reward),
+        _ => false,
+    };
+}
+
+internal sealed partial class SimHud
+{
+    private bool _spireMindPainted;
+    private readonly List<Label> _spireMindLines = new(5);
+    private int _spireMindLineCount;
+    private static readonly Color SpireMindGold = new(1f, 0.87f, 0.51f);
+    private static readonly Color SpireMindMuted = new(0.75f, 0.82f, 0.88f);
+
+    private static string SpireMindText(string english, string russian) =>
+        TranslationServer.GetLocale().StartsWith("ru", StringComparison.OrdinalIgnoreCase) ? russian : english;
+
+    internal void ClearSpireMindHud()
+    {
+        if (!_spireMindPainted)
+            return;
+        _spireMindPainted = false;
+        if (_advicePanel is { } panel && GodotObject.IsInstanceValid(panel))
+            panel.Visible = false;
+        for (int i = 0; i < _spireMindLineCount; i++)
+        {
+            Label line = _spireMindLines[i];
+            if (GodotObject.IsInstanceValid(line))
+                line.Visible = false;
+        }
+        _spireMindLineCount = 0;
+        ClearMapMarkers();
+        SimHighlights.Instance.Clear();
+    }
+
+    internal void ShowSpireMindStatus(bool connected)
+    {
+        ClearSpireMindHud();
+        if (!EnsureLayer())
+            return;
+        AddSpireMindLine(connected
+            ? SpireMindText("Instinct · Connected", "Instinct · Подключено")
+            : SpireMindText("SpireMind · Waiting for client", "SpireMind · Ожидание клиента"), SpireMindMuted);
+        _advicePanel!.Visible = true;
+        ShrinkAdvicePanelToFit();
+        _spireMindPainted = true;
+    }
+
+    internal bool DrawSpireMindHud(SpireMindHudPacket packet, Player player, SimScreenDecision? decision)
+    {
+        ClearSpireMindHud();
+        if (!EnsureLayer())
+            return false;
+        var mapPoints = decision?.Screen is NMapScreen map ? UiHelper.FindAll<NMapPoint>(map) : null;
+        var rows = new List<(string Label, Mark? Mark, Control? MapPoint, double? Probability)>();
+        foreach (var item in packet.Suggestions!)
+        {
+            if (!TrySpireMindRow(item, player, decision, mapPoints, out string label, out Mark? mark, out Control? mapPoint))
+                return false;
+            rows.Add((label, mark, mapPoint, item.PolicyProbability));
+        }
+        double? inference = packet.ForwardMs;
+        string header = SpireMindText("Instinct · Connected", "Instinct · Подключено");
+        if (inference is double ms)
+            header += $" · {ms:0.0} " + SpireMindText("ms inference", "мс инференс");
+        AddSpireMindLine(header, SpireMindMuted);
+        if (packet.Status == "blocked")
+        {
+            AddSpireMindLine(SpireMindText("Advice unavailable", "Совет недоступен") +
+                $" ({packet.Reason})", SpireMindMuted);
+        }
+        for (int i = 0; i < rows.Count; i++)
+        {
+            var row = rows[i];
+            string probability = row.Probability?.ToString("0.#%", CultureInfo.CurrentCulture) ?? "";
+            string text = probability.Length == 0 ? row.Label : $"{row.Label}   {probability}";
+            AddSpireMindLine((i == 0 ? "★ " : "   ") + text, i == 0 ? SpireMindGold : SpireMindMuted);
+            if (row.MapPoint != null)
+                AddMapMarker(row.MapPoint, i == 0 ? $"★ {probability}" : probability,
+                    i == 0 ? SpireMindGold : SpireMindMuted, i == 0 ? 6 : 4, -52f);
+        }
+        if (packet.Status == "ok")
+            AddSpireMindLine(SpireMindText("Model choice probability", "Вероятность выбора модели"), SpireMindMuted, 12);
+        if (rows.Count > 0 && rows[0].Mark is { } best)
+            SimHighlights.Instance.Show(new[] { best }, player, decision, showTarget: true);
+        _advicePanel!.Visible = true;
+        ShrinkAdvicePanelToFit();
+        _spireMindPainted = true;
+        return true;
+    }
+
+    private void AddSpireMindLine(string text, Color color, int size = 16)
+    {
+        int index = _spireMindLineCount++;
+        Label? line = index < _spireMindLines.Count ? _spireMindLines[index] : null;
+        if (line == null || !GodotObject.IsInstanceValid(line) || line.GetParent() != _adviceRows)
+        {
+            line = SmallLabel(text, color);
+            line.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
+            line.ClipText = true;
+            line.MouseFilter = Control.MouseFilterEnum.Ignore;
+            line.FocusMode = Control.FocusModeEnum.None;
+            _adviceRows!.AddChild(line);
+            if (index == _spireMindLines.Count)
+                _spireMindLines.Add(line);
+            else
+                _spireMindLines[index] = line;
+        }
+        line.Text = text;
+        line.AddThemeColorOverride("font_color", color);
+        line.AddThemeFontSizeOverride("font_size", size);
+        line.Visible = true;
+    }
+
+    private static bool TrySpireMindRow(SpireMindSuggestion item, Player player, SimScreenDecision? screen,
+        IReadOnlyList<NMapPoint>? mapPoints, out string label, out Mark? mark, out Control? mapPoint)
+    {
+        label = "";
+        mark = null;
+        mapPoint = null;
+        Creature? target = null;
+        if (item.EnemyIndex is int enemyIndex)
+        {
+            var enemies = CombatManager.Instance.DebugOnlyGetState()?.Enemies;
+            if (enemies == null || enemyIndex >= enemies.Count ||
+                enemies[enemyIndex].CombatId != item.CombatId || !enemies[enemyIndex].IsAlive)
+                return false;
+            target = enemies[enemyIndex];
+        }
+        MarkKind kind;
+        int key;
+        switch (item.DisplayKind)
+        {
+            case "card" when screen == null && item.HandIndex is int handIndex:
+                var hand = PileType.Hand.GetPile(player).Cards;
+                if (handIndex >= hand.Count || SpireMindCurrent.HandInstance(hand[handIndex]) != item.InstanceId ||
+                    hand[handIndex].Id.Entry != item.CardId || !hand[handIndex].CanPlay(out _, out _))
+                    return false;
+                label = hand[handIndex].Title;
+                kind = MarkKind.Card;
+                key = handIndex;
+                break;
+            case "potion" when screen == null && item.Slot is int slot:
+                if (slot >= player.PotionSlots.Count || player.PotionSlots[slot] is not { } potion ||
+                    potion.Id.Entry != item.PotionId)
+                    return false;
+                label = potion.Title.GetFormattedText();
+                kind = MarkKind.Potion;
+                key = slot;
+                break;
+            case "end_turn" when screen == null:
+                label = SpireMindText("End turn", "Завершить ход");
+                kind = MarkKind.EndTurn;
+                key = 0;
+                break;
+            case "reward_card" when screen?.AdviceFor == "card_reward" && item.OfferIndex is int offer:
+                if (offer >= screen.OptionLabels.Count || offer >= screen.OptionNodes.Count ||
+                    screen.OptionNodes[offer] is not { } reward || !GodotObject.IsInstanceValid(reward) ||
+                    !reward.IsVisibleInTree() || !SpireMindOptions(screen, "cards").Any(card =>
+                        Convert.ToInt32(card["index"], CultureInfo.InvariantCulture) == offer &&
+                        Equals(card["id"], item.CardId)))
+                    return false;
+                label = screen.OptionLabels[offer];
+                kind = MarkKind.ScreenOption;
+                key = offer;
+                break;
+            case "skip" when screen?.AdviceFor == "card_reward":
+                if (screen.State.GetValueOrDefault("can_skip") is not true ||
+                    screen.SkipNode is not { } skip || !GodotObject.IsInstanceValid(skip) || !skip.IsVisibleInTree())
+                    return false;
+                label = SpireMindText("Skip reward", "Пропустить награду");
+                kind = MarkKind.Skip;
+                key = 0;
+                break;
+            case "move" when screen?.AdviceFor == "map_select" && mapPoints != null:
+                var node = SpireMindOptions(screen, "nodes").FirstOrDefault(n =>
+                    Convert.ToInt32(n["row"], CultureInfo.InvariantCulture) == item.Row &&
+                    Convert.ToInt32(n["col"], CultureInfo.InvariantCulture) == item.Col);
+                if (node == null)
+                    return false;
+                mapPoint = mapPoints.FirstOrDefault(p => GodotObject.IsInstanceValid(p) &&
+                    p.IsVisibleInTree() && p.Point.coord.row == item.Row && p.Point.coord.col == item.Col);
+                if (mapPoint == null)
+                    return false;
+                label = SpireMindText("Map node", "Узел карты") + $" ({item.Col}, {item.Row})";
+                return true;
+            default:
+                return false;
+        }
+        if (target != null)
+            label += $" → {target.Name}";
+        mark = new Mark(kind, key, MarkTier.Best, 1, item.EnemyIndex, null, label, null, null);
+        return true;
+    }
+
+    private static IEnumerable<Dictionary<string, object?>> SpireMindOptions(SimScreenDecision screen, string key) =>
+        screen.State.GetValueOrDefault(key) as IEnumerable<Dictionary<string, object?>> ??
+        Enumerable.Empty<Dictionary<string, object?>>();
+}
