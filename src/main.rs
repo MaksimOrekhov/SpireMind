@@ -32,10 +32,14 @@ impl Failure {
 type Result<T> = std::result::Result<T, Failure>;
 
 #[derive(Parser)]
-#[command(version, about = "Local, read-only Instinct advisor for Ironclad")]
+#[command(version, about = "Local, read-only Instinct advisor")]
 struct Cli {
+    /// Override the pinned Ironclad checkpoint path.
     #[arg(long, global = true)]
     weights: Option<PathBuf>,
+    /// Override the pinned AllChar checkpoint path for other characters.
+    #[arg(long, global = true)]
+    allchar_weights: Option<PathBuf>,
     #[arg(long, global = true)]
     game_version: Option<String>,
     #[command(subcommand)]
@@ -93,6 +97,15 @@ enum Mode {
     },
     /// List observation compatibility for the pinned upstream power registry.
     PowerMatrix,
+    /// Sample all pinned characters using the production bridge and original Instinct.
+    AllcharCompatibility {
+        #[arg(long, default_value_t = 2, value_parser = clap::value_parser!(u8).range(1..=8))]
+        seeds_per_act: u8,
+        #[arg(long, default_value_t = 160, value_parser = clap::value_parser!(u32).range(10..=1500))]
+        steps_per_run: u32,
+        #[arg(long, default_value_t = 641020, value_parser = clap::value_parser!(i64).range(0..simulation::SEED_LIMIT - 11000))]
+        first_seed: i64,
+    },
     /// Compare both possible Ruined Helmet latch values in bounded offline fixtures.
     UncertaintyPoc,
     /// Show read-only recommendations from Spire Mentor's local Advisor lane.
@@ -175,6 +188,18 @@ fn run(cli: Cli) -> Result<(Value, bool)> {
             live::compatibility::architecture(&net, &path, panel, first_seed)?,
             true,
         )),
+        Mode::AllcharCompatibility {
+            seeds_per_act,
+            steps_per_run,
+            first_seed,
+        } => {
+            model::check_build(cli.game_version.as_deref().unwrap_or(BUILD.as_str()))?;
+            let mut models = model::LiveModels::new(net, cli.allchar_weights);
+            Ok((
+                live::allchar::run(&mut models, seeds_per_act, steps_per_run, first_seed)?,
+                true,
+            ))
+        }
         Mode::UncertaintyPoc => Ok((live::compatibility::uncertainty_poc(&net)?, true)),
         Mode::Recommend {
             context,
@@ -230,7 +255,7 @@ fn run(cli: Cli) -> Result<(Value, bool)> {
                 }
             }
             live::run(
-                net,
+                model::LiveModels::new(net, cli.allchar_weights),
                 port,
                 ttl_ms,
                 json,
@@ -243,7 +268,9 @@ fn run(cli: Cli) -> Result<(Value, bool)> {
             )?;
             Ok((json!({"status":"stopped"}), true))
         }
-        Mode::Replay { captures } => live::replay(&net, &captures),
+        Mode::Replay { captures } => {
+            live::replay(model::LiveModels::new(net, cli.allchar_weights), &captures)
+        }
         Mode::Sanitize { .. } | Mode::PowerMatrix => unreachable!(),
     }
 }

@@ -4,7 +4,7 @@ use std::{collections::BTreeSet, sync::OnceLock};
 use serde_json::{Map, Value, json};
 use sts2_advisor::{board, combat_mirror, instinct_combat, instinct_screens::norm_id};
 use sts2_core::{
-    CombatState, MonsterKind, RelicKind, cards::EnchantmentId, run_manager::RunManager,
+    CharacterId, CombatState, MonsterKind, RelicKind, cards::EnchantmentId, run_manager::RunManager,
 };
 use sts2_e2e::snapshot::{engine_counter, engine_counter_unshown};
 
@@ -13,7 +13,7 @@ use super::{
     observation::{self, MOD, Observation, boolean, list, number, schema, string},
     relics,
 };
-use crate::{Failure, Result, contract::Context};
+use crate::{Failure, Result, contract::Context, model};
 
 pub(super) const VERSION: u8 = 1;
 pub(super) const PROFILE: &str = "native-current-v1";
@@ -61,6 +61,120 @@ fn project(value: &Value, shape: &Value, schema_root: &Value) -> Result<Value> {
 
 fn fail(code: &'static str, message: impl Into<String>) -> Failure {
     Failure::new(code, message)
+}
+
+fn import_sly(board: &Value, wire: &mut Value) {
+    for pile in ["hand", "draw_pile", "discard_pile", "exhaust_pile"] {
+        let hand = pile == "hand";
+        let cards = if hand {
+            &board[pile]
+        } else {
+            &board[pile]["cards"]
+        };
+        let key = if hand { "flags" } else { "pile_flags" };
+        for (card, entry) in cards
+            .as_array()
+            .into_iter()
+            .flatten()
+            .zip(wire["deck"][pile].as_array_mut().into_iter().flatten())
+        {
+            let flag = if card["sly"] == true {
+                "sly"
+            } else if card["sly_this_turn"] == true {
+                "sly_turn"
+            } else {
+                continue;
+            };
+            // The pinned parser restores the correct lifetime using its own flags.
+            if entry[key].is_null() {
+                entry[key] = json!([]);
+            }
+            entry[key]
+                .as_array_mut()
+                .expect("wire flags")
+                .push(json!(flag));
+        }
+    }
+}
+
+fn verify_character_state(
+    board: &Value,
+    fight: &CombatState,
+    character: CharacterId,
+) -> Result<()> {
+    use sts2_core::{card_by_uid, card_printed_star_cost, creature_by_id, effective_star_cost};
+
+    if character == CharacterId::Regent && board["player"]["stars"] != fight.player.stars {
+        return Err(fail(
+            "native_current_stars",
+            "The current star count changed in import",
+        ));
+    }
+    for (card, &uid) in list(board, "hand", 32)?.iter().zip(&fight.player.hand) {
+        let c = card_by_uid(&fight.cards, uid).ok_or_else(|| schema("native card identity"))?;
+        if card_printed_star_cost(c.card_id, fight.game_version) > 0
+            && (card["star_cost"] != effective_star_cost(c)
+                || card["persistent_star_cost"].as_i64().is_none())
+        {
+            return Err(fail(
+                "native_current_stars",
+                "The star cost of a hand card is unconfirmed",
+            ));
+        }
+    }
+    if character == CharacterId::Defect || board["orb_capacity"].as_u64().is_some_and(|n| n > 0) {
+        let output = sts2_wire::emit::combat_state_to_value(fight)
+            .map_err(|e| fail("native_current_orbs", e.to_string()))?;
+        let actual = list(board, "orbs", 16)?;
+        let copied = output["player"]["orbs"]
+            .as_array()
+            .map_or(&[][..], Vec::as_slice);
+        let matches = actual.iter().zip(copied).all(|(a, b)| {
+            let id = format!(
+                "{}ORB",
+                b["type"].as_str().unwrap_or_default().to_ascii_uppercase()
+            );
+            norm_id(&a["id"]) == id
+                && a["passive_value"] == b["passive"]
+                && a["evoke_value"] == b["evoke"]
+        });
+        if board["orb_capacity"] != fight.player.orbs.capacity
+            || actual.len() != copied.len()
+            || !matches
+        {
+            return Err(fail(
+                "native_current_orbs",
+                "Orb identities, order, capacity or values changed in import",
+            ));
+        }
+    }
+    if character == CharacterId::Necrobinder {
+        let mut osty = list(board, "pets", 16)?
+            .iter()
+            .filter(|p| norm_id(&p["id"]) == "OSTY");
+        let game = osty.next();
+        let pet = fight
+            .player
+            .pet_uid
+            .and_then(|id| creature_by_id(&fight.creatures, id.0));
+        let same = match (game, pet) {
+            (None, None) => true,
+            (Some(g), Some(p)) => {
+                g["hp"] == p.current_hp.max(0)
+                    && g["max_hp"] == p.max_hp
+                    && g["block"] == p.block
+                    && g["is_alive"] == (p.current_hp > 0)
+            }
+            _ => false,
+        };
+        if osty.next().is_some() || !same {
+            return Err(fail(
+                "native_current_osty",
+                "The current Osty state changed in import",
+            ));
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn sanitize(raw: &Value) -> Result<Observation> {
@@ -115,8 +229,8 @@ pub(super) fn project_frame(raw: &Value) -> Result<Value> {
 
 fn verify_board(b: &Value) -> Result<()> {
     let run = &b["run_state"];
+    let character = model::observed_character(run)?;
     if run["game_mode"] != "standard"
-        || run["character"] != "IRONCLAD"
         || !run["ascension"]
             .as_u64()
             .is_some_and(super::supported_ascension)
@@ -124,8 +238,22 @@ fn verify_board(b: &Value) -> Result<()> {
     {
         return Err(fail(
             "unsupported_run",
-            "Native current supports solo standard Ironclad at A0–A3 or A10",
+            "Native current supports standard solo runs at A0–A3 or A10",
         ));
+    }
+    if character == CharacterId::Regent {
+        number(&b["player"], "stars", 100_000).map_err(|_| {
+            fail(
+                "native_current_stars",
+                "Regent requires the current star count from the observer",
+            )
+        })?;
+    }
+    if character == CharacterId::Defect {
+        let capacity = number(b, "orb_capacity", 16)?;
+        if list(b, "orbs", 16)?.len() as u64 > capacity {
+            return Err(schema("Defect orb count and capacity"));
+        }
     }
     let max_hp = number(run, "max_hp", 100_000)?;
     if max_hp == 0
@@ -403,12 +531,14 @@ pub(super) fn reconstruct(board: &Value, rm: &mut RunManager) -> Result<()> {
     for pile in ["draw_pile", "discard_pile", "exhaust_pile", "play_pile"] {
         stamp(&mut current[pile]["cards"]);
     }
-    let (wire, warnings) =
-        board::combat_wire(&current, Some("Ironclad"), rm.ascension_level.into(), 0, 0)
+    let character = sts2_wire::emit::names::character_str(rm.character_id);
+    let (mut wire, warnings) =
+        board::combat_wire(&current, Some(character), rm.ascension_level.into(), 0, 0)
             .map_err(|e| fail("native_current_board", e.to_string()))?;
     if !warnings.is_empty() {
         return Err(fail("native_current_board_warning", warnings.join(" | ")));
     }
+    import_sly(&current, &mut wire);
     let mirror = combat_mirror::build_state(&wire)
         .map_err(|e| fail("native_current_mirror", e.to_string()))?;
     // The pinned wire parser uses zero as its missing-damage sentinel.
@@ -431,6 +561,13 @@ pub(super) fn reconstruct(board: &Value, rm: &mut RunManager) -> Result<()> {
         ));
     }
     let mut fight = mirror.state;
+    if fight.player.character != Some(rm.character_id) {
+        return Err(fail(
+            "native_current_character",
+            "The reconstructed character differs from the run",
+        ));
+    }
+    verify_character_state(board, &fight, rm.character_id)?;
     if let Some((hp, counter)) = paels_legion {
         if !fight
             .relics

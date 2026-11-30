@@ -280,10 +280,20 @@ fn screen_actions(obs: &Observation, rm: &RunManager) -> Result<BTreeMap<Action,
                     .iter()
                     .find(|node| node["col"] == col && node["row"] == row)
                     .map_or_else(
-                        || n["type"] == "Boss" && point(&b["map"]["boss"]).ok() == Some((col, row)),
+                        || {
+                            n["type"] == "Boss"
+                                && ["boss", "second_boss"]
+                                    .iter()
+                                    .any(|name| point(&b["map"][name]).ok() == Some((col, row)))
+                        },
                         |node| node["type"] == n["type"],
                     );
-                if !game_indexes.insert(index) || !visible_type_matches || (!grid.grid.contains_key(&position) && !grid.boss.is_some_and(|boss| grid.point(boss).coord == position))
+                let reconstructed_point = grid.grid.contains_key(&position)
+                    || [grid.boss, grid.second_boss]
+                        .into_iter()
+                        .flatten()
+                        .any(|boss| grid.point(boss).coord == position);
+                if !game_indexes.insert(index) || !visible_type_matches || !reconstructed_point
                     || actions.insert(Action::Move(col),json!({"kind":"move","node_index":index,"col":col,"row":row,"room_type":n["type"]})).is_some() {
                     return Err(coverage("Ambiguous reachable node or unmatched map coordinate"));
                 }

@@ -1060,7 +1060,7 @@ fn synthetic_schema_and_game_gates() {
         ("/mod_version", json!("0.11.9"), "schema_mismatch"),
         ("/player_count", json!(2), "unsupported_run"),
         ("/run_state/game_mode", json!("blitz"), "unsupported_run"),
-        ("/run_state/character", json!("SILENT"), "unsupported_run"),
+        ("/run_state/character", json!("FOOL"), "unsupported_run"),
         ("/run_state/ascension", json!(4), "unsupported_ascension"),
         ("/can_skip", Value::Null, "schema_mismatch"),
         ("/cards/0/upgrade_level", json!(7), "schema_mismatch"),
@@ -1299,7 +1299,16 @@ fn synthetic_transport_writes_only_advice_ack_and_refuses_autopilot() {
     duplex.input = Cursor::new(format!("{advisor}\n").into_bytes());
     live.serve(&mut duplex, 1, "v0.111.1").unwrap();
     let reply: Value = serde_json::from_slice(&duplex.output).unwrap();
-    let supported = json!({"coach":2,"instinct":[{"character":"IRONCLAD","game_version":"v0.111.0"},{"character":"IRONCLAD","game_version":"v0.111.1"}],"spiremind_lease":1});
+    let supported = &reply["capabilities"];
+    assert_eq!(supported["coach"], 2);
+    assert_eq!(supported["spiremind_lease"], 1);
+    let targets = supported["instinct"].as_array().unwrap();
+    assert_eq!(targets.len(), 10);
+    for character in ["Ironclad", "Silent", "Defect", "Regent", "Necrobinder"] {
+        for version in ["v0.111.0", "v0.111.1"] {
+            assert!(targets.contains(&json!({"character":character,"game_version":version})));
+        }
+    }
     assert_eq!(
         reply,
         json!({"action":"advice","request_id":"a4","state_id":11,"advice":{"hand_back":"SpireMind terminal only"},"capabilities":supported})

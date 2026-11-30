@@ -27,7 +27,7 @@ diff --git a/spire-mentor-mod/SimAdvisor.cs b/spire-mentor-mod/SimAdvisor.cs
 +                json = SpireMindCurrentSchema.Enabled ? SpireMindCurrent.Screen(payload) : JsonSerializer.Serialize(payload);
 @@ -3192 +3203 @@
 -        new() { ["coach"] = 2, ["spiremind_lease"] = 1, ["spiremind_power_visibility"] = 1, ["spiremind_card_status"] = 1, ["spiremind_potion_targets"] = 1, ["spiremind_relic_witness"] = 1, ["spiremind_power_tooltip"] = 1 };
-+        new() { ["coach"] = 2, ["spiremind_lease"] = 1, ["spiremind_power_visibility"] = 1, ["spiremind_card_status"] = 1, ["spiremind_potion_targets"] = 1, ["spiremind_relic_witness"] = 1, ["spiremind_power_tooltip"] = 1, ["spiremind_native_current"] = SpireMindCurrentSchema.Enabled ? SpireMindCurrent.Version : 0 };
++        new() { ["coach"] = 2, ["spiremind_lease"] = 1, ["spiremind_power_visibility"] = 1, ["spiremind_card_status"] = 1, ["spiremind_potion_targets"] = 1, ["spiremind_relic_witness"] = 1, ["spiremind_power_tooltip"] = 1, ["spiremind_allchar"] = SpireMindCurrentSchema.Enabled ? 1 : 0, ["spiremind_native_current"] = SpireMindCurrentSchema.Enabled ? SpireMindCurrent.Version : 0 };
 @@ -3242 +3253 @@
 -                key = "combat_action";
 +                key = SpireMindCurrentSchema.Enabled ? CurrentCombatObserverKey() : "combat_action";
@@ -159,3 +159,15 @@ diff --git a/spire-mentor-mod/SimStateExtractor.cs b/spire-mentor-mod/SimStateEx
 @@ -1544 +1551 @@
 -            AppendMonsterHiddenState(data, creature.Monster);
 +            AppendMonsterHiddenState(data, creature.Monster, nativeCurrent);
+@@ -1675 +1682,11 @@
++            // The second boss is a separate map point, outside the normal grid.
++            // Export its visible position. Encounter identity remains optional.
++            if (map.SecondBossMapPoint is MapPoint secondBoss)
++            {
++                data["second_boss"] = new Dictionary<string, object?>
++                {
++                    ["col"] = secondBoss.coord.col,
++                    ["row"] = secondBoss.coord.row,
++                };
++            }
+             data["visited"] = runState.VisitedMapCoords

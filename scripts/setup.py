@@ -58,8 +58,8 @@ def verify_weights(path, pin):
         raise ValueError(f"unexpected size or SHA-256 for {pin['file']}: {digest}")
 
 
-def setup_weights():
-    pin = json.loads((ROOT / "pins/instinct.json").read_text(encoding="utf-8"))
+def setup_weights(pin_name):
+    pin = json.loads((ROOT / "pins" / pin_name).read_text(encoding="utf-8"))
     path = ROOT / ".local/weights" / pin["file"]
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.exists():
@@ -88,7 +88,8 @@ def main():
             setup_source()
             check_source()
             if not args.source_only:
-                setup_weights()
+                for pin_name in ("instinct.json", "instinct-allchar.json"):
+                    setup_weights(pin_name)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"Setup failed: {error}\n")
 
