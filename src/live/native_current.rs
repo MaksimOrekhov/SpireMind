@@ -2,7 +2,10 @@
 use std::{collections::BTreeSet, sync::OnceLock};
 
 use serde_json::{Map, Value, json};
-use sts2_advisor::{board, combat_mirror, instinct_combat, instinct_screens::norm_id};
+use sts2_advisor::{
+    board, combat_mirror, instinct_combat,
+    instinct_screens::{self, norm_id},
+};
 use sts2_core::{
     CharacterId, CombatState, MonsterKind, RelicKind, cards::EnchantmentId, run_manager::RunManager,
 };
@@ -18,6 +21,32 @@ use crate::{Failure, Result, contract::Context, model};
 pub(super) const VERSION: u8 = 1;
 pub(super) const PROFILE: &str = "native-current-v1";
 pub(super) const CAPABILITY: &str = "spiremind_native_current";
+pub(super) const ENERGY_SPENT: &str = "energy_spent_this_turn";
+pub(super) const FINISHED_PLAYS: &str = "finished_card_plays_this_combat";
+
+pub(super) fn observes_card(board: &Value, id: &str) -> bool {
+    [
+        &board["hand"],
+        &board["draw_pile"]["cards"],
+        &board["discard_pile"]["cards"],
+        &board["exhaust_pile"]["cards"],
+    ]
+    .into_iter()
+    .flat_map(|pile| pile.as_array().into_iter().flatten())
+    .any(|card| instinct_screens::registry_id(&card["id"]) == id)
+}
+
+pub(super) fn require_live_card_history(board: &Value) -> Result<()> {
+    for (id, field) in [("HELIX_DRILL", ENERGY_SPENT), ("GOLD_AXE", FINISHED_PLAYS)] {
+        if observes_card(board, id) && number(&board["player"], field, i32::MAX as u64).is_err() {
+            return Err(fail(
+                "native_current_card_history",
+                format!("Missing current history for {id}"),
+            ));
+        }
+    }
+    Ok(())
+}
 
 fn project(value: &Value, shape: &Value, schema_root: &Value) -> Result<Value> {
     if value.is_null() {
@@ -97,31 +126,28 @@ fn import_sly(board: &Value, wire: &mut Value) {
     }
 }
 
-fn import_void_form(board: &Value, wire: &mut Value) -> Result<()> {
-    let missing = || {
-        fail(
-            "native_current_void_form",
-            "Missing current Void Form instance tally",
-        )
+fn import_power_tally(
+    source: &Value,
+    translated: &mut Value,
+    kind: &str,
+    field: &str,
+    code: &'static str,
+) -> Result<()> {
+    let missing = || fail(code, format!("Missing current {kind} tally"));
+    let matches = |p: &Value, key: &str| {
+        let id = norm_id(&p[key]);
+        id.strip_suffix("POWER").unwrap_or(&id) == kind
     };
-    let void_form =
-        |p: &Value, key: &str| matches!(norm_id(&p[key]).as_str(), "VOIDFORM" | "VOIDFORMPOWER");
-    let mut counters = list(&board["player"], "powers", 64)?
+    let mut counters = list(source, "powers", 64)?
         .iter()
-        .filter(|p| void_form(p, "id"))
-        .map(|power| {
-            number(
-                &power["vars"],
-                "VoidFormCardsPlayedThisTurn",
-                i32::MAX as u64,
-            )
-            .map_err(|_| missing())
-        });
-    for power in wire["player"]["powers"]
-        .as_array_mut()
+        .filter(|p| matches(p, "id"))
+        .map(|power| number(&power["vars"], field, i32::MAX as u64).map_err(|_| missing()));
+    for power in translated
+        .get_mut("powers")
+        .and_then(Value::as_array_mut)
         .into_iter()
         .flatten()
-        .filter(|p| void_form(p, "name"))
+        .filter(|p| matches(p, "name"))
     {
         power["counter"] = json!(counters.next().ok_or_else(missing)??);
     }
@@ -573,7 +599,29 @@ pub(super) fn reconstruct(board: &Value, rm: &mut RunManager) -> Result<()> {
         return Err(fail("native_current_board_warning", warnings.join(" | ")));
     }
     import_sly(&current, &mut wire);
-    import_void_form(&current, &mut wire)?;
+    import_power_tally(
+        &current["player"],
+        &mut wire["player"],
+        "VOIDFORM",
+        "VoidFormCardsPlayedThisTurn",
+        "native_current_void_form",
+    )?;
+    for (enemy, translated) in current["enemies"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .zip(wire["encounter"].as_array_mut().into_iter().flatten())
+    {
+        // The producer's DynamicVars.Gold is the amount already stolen.
+        // The amount field remains the gain on the next hit.
+        import_power_tally(
+            enemy,
+            translated,
+            "THIEVERY",
+            "Gold",
+            "native_current_thievery",
+        )?;
+    }
     let mirror = combat_mirror::build_state(&wire)
         .map_err(|e| fail("native_current_mirror", e.to_string()))?;
     // The pinned wire parser uses zero as its missing-damage sentinel.
@@ -621,6 +669,16 @@ pub(super) fn reconstruct(board: &Value, rm: &mut RunManager) -> Result<()> {
         current["pets"] = board["pets"].clone();
     }
     restore_potion_slots(board, &mut fight)?;
+    // Older sanitized archives lack these fields and preserve their legacy
+    // interpretation. Session admission requires them for live observations.
+    if !board["player"][ENERGY_SPENT].is_null() {
+        fight.combat_log.energy_spent_this_turn =
+            number(&board["player"], ENERGY_SPENT, i32::MAX as u64)? as i32;
+    }
+    if !board["player"][FINISHED_PLAYS].is_null() {
+        fight.combat_log.player_card_plays_this_combat =
+            number(&board["player"], FINISHED_PLAYS, i32::MAX as u64)? as u32;
+    }
     fight.run_rng = rm.run_state.rng.clone();
     fight.enemy_side_capture = None;
     fight.enemy_side_replay = None;

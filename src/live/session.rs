@@ -222,6 +222,7 @@ impl Session {
             return self.observe(raw, position);
         }
         let mut observation = super::native_current::sanitize(raw)?;
+        super::native_current::require_live_card_history(&observation.board)?;
         self.attach_map(&mut observation, position)?;
         Ok(observation)
     }

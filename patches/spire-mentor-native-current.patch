@@ -60,6 +60,35 @@ diff --git a/spire-mentor-mod/SimCombatHandler.cs b/spire-mentor-mod/SimCombatHa
 @@ -813 +813 @@
 -    internal static Dictionary<string, object>? BuildCombatState(Player player)
 +    internal static Dictionary<string, object>? BuildCombatState(Player player, bool nativeCurrent = false, bool stamp = true)
+@@ -868,2 +868,28 @@
++            if (nativeCurrent && combatState != null && pcs != null)
++            {
++                bool needsEnergy = false;
++                bool needsPlays = false;
++                foreach (var pile in new[] { PileType.Hand.GetPile(player), pcs.DrawPile, pcs.DiscardPile, pcs.ExhaustPile })
++                {
++                    if (pile == null) continue;
++                    foreach (var card in pile.Cards)
++                    {
++                        needsEnergy |= card.Id.Entry == "HELIX_DRILL";
++                        needsPlays |= card.Id.Entry == "GOLD_AXE";
++                    }
++                }
++                var history = CombatManager.Instance.History;
++                if (needsEnergy)
++                {
++                    // The pinned card counts energy spent on the current turn.
++                    playerInfo["energy_spent_this_turn"] = history.Entries
++                        .OfType<MegaCrit.Sts2.Core.Combat.History.Entries.EnergySpentEntry>()
++                        .Where(entry => entry.HappenedThisTurn(combatState)).Sum(entry => entry.Amount);
++                }
++                if (needsPlays)
++                    playerInfo["finished_card_plays_this_combat"] = history.CardPlaysFinished.Count(
++                        entry => ReferenceEquals(entry.CardPlay.Card.Owner, player));
++            }
++
+             List<Dictionary<string, object?>> hand = combatState != null && pcs != null
+                 ? PileType.Hand.GetPile(player).Cards
 @@ -871 +871,7 @@
 -                    .Select(c => SimStateExtractor.SerializeCard(c, includeLegality: true))
 +                    .Select(c =>

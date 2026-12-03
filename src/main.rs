@@ -113,6 +113,11 @@ enum Mode {
         #[arg(long, value_parser = clap::value_parser!(u8).range(0..=10))]
         ascension: Option<u8>,
     },
+    /// Evaluate configured Act I–III boss fights for the four AllChar heroes.
+    AllcharBosses {
+        #[arg(long, default_value_t = 45, value_parser = clap::value_parser!(u32).range(1..=140))]
+        steps_per_fight: u32,
+    },
     /// Compare both possible Ruined Helmet latch values in bounded offline fixtures.
     UncertaintyPoc,
     /// Show read-only recommendations from Spire Mentor's local Advisor lane.
@@ -222,6 +227,14 @@ fn run(cli: Cli) -> Result<(Value, bool)> {
                     act,
                     ascension,
                 )?,
+                true,
+            ))
+        }
+        Mode::AllcharBosses { steps_per_fight } => {
+            model::check_build(cli.game_version.as_deref().unwrap_or(BUILD.as_str()))?;
+            let mut models = model::LiveModels::new(net, cli.allchar_weights);
+            Ok((
+                live::allchar::boss_panel(&mut models, steps_per_fight)?,
                 true,
             ))
         }

@@ -224,6 +224,38 @@ pub(super) fn allchar_frame(rm: &RunManager, cs: &CombatState) -> Result<Value> 
         enemy["current_move"] = enemy["next_move_id"].take();
     }
     let wire = emit::combat_state_to_value(cs).map_err(|e| failure("stock_projection", e))?;
+    // The pinned simulator emitter falls back to Amount for this power.
+    // The actual producer publishes DisplayAmount, the remaining budget.
+    for enemy in frame["enemies"].as_array_mut().into_iter().flatten() {
+        let Some(native) = rows(&wire["encounter"])
+            .iter()
+            .find(|e| e["uid"] == enemy["combat_id"])
+        else {
+            continue;
+        };
+        for power in enemy["powers"]
+            .as_array_mut()
+            .into_iter()
+            .flatten()
+            .filter(|p| matches!(p["id"].as_str(), Some("HARDENED_SHELL" | "THIEVERY")))
+        {
+            let current = rows(&native["powers"])
+                .iter()
+                .find(|p| p["name"] == power["id"])
+                .ok_or_else(|| failure("stock_projection", "Missing original enemy power"))?;
+            let spent = current["counter"]
+                .as_i64()
+                .ok_or_else(|| failure("stock_projection", "Missing enemy power accumulator"))?;
+            if power["id"] == "THIEVERY" {
+                power["vars"]["Gold"] = json!(spent);
+            } else {
+                let amount = current["amount"]
+                    .as_i64()
+                    .ok_or_else(|| failure("stock_projection", "Missing shell amount"))?;
+                power["display_amount"] = json!(amount - spent);
+            }
+        }
+    }
     let player = &wire["player"];
     if rm.character_id == CharacterId::Regent {
         frame["player"]["stars"] = json!(cs.player.stars);
@@ -323,6 +355,13 @@ pub(super) fn allchar_frame(rm: &RunManager, cs: &CombatState) -> Result<Value> 
         }
     }
     frame["run_state"]["potions"] = frame["potions"].clone();
+    use super::native_current::{ENERGY_SPENT, FINISHED_PLAYS, observes_card};
+    if observes_card(&frame, "HELIX_DRILL") {
+        frame["player"][ENERGY_SPENT] = json!(cs.combat_log.energy_spent_this_turn);
+    }
+    if observes_card(&frame, "GOLD_AXE") {
+        frame["player"][FINISHED_PLAYS] = json!(cs.combat_log.player_card_plays_this_combat);
+    }
     Ok(frame)
 }
 
@@ -387,6 +426,19 @@ pub(super) struct FirstPolicy {
     members: Vec<Vec<usize>>,
     row: Option<PolicyRow>,
     logits: Vec<f32>,
+}
+
+pub(super) fn policy_probability_distance(a: &FirstPolicy, b: &FirstPolicy) -> Option<f64> {
+    if a.classes != b.classes
+        || a.members != b.members
+        || a.logits.is_empty()
+        || b.logits.is_empty()
+    {
+        return None;
+    }
+    let a = sts2_e2e::net::softmax(&a.logits);
+    let b = sts2_e2e::net::softmax(&b.logits);
+    Some(a.iter().zip(b).map(|(x, y)| (x - y).abs()).sum::<f64>() / 2.0)
 }
 
 pub(super) fn policy_difference(expected: &FirstPolicy, other: &FirstPolicy) -> Vec<String> {

@@ -27,6 +27,7 @@
     "hp_lost_this_turn": "b", "unblocked_hits_this_combat": "i", "powered_hits_this_turn": ["hit"],
     "cards_exhausted_this_combat": "i", "cards_exhausted_this_turn": "i", "card_block_gains_this_turn": "i",
     "discards_this_turn": "i", "cards_drawn_this_combat": "i", "cards_generated_this_combat": "i",
+    "energy_spent_this_turn": "i", "finished_card_plays_this_combat": "i",
     "extra_turns_taken_this_combat": "i"
   },
   "hit": { "enemy": "i", "hits": "i" },
@@ -63,7 +64,7 @@
   "power": { "id": "s", "name": "s", "amount": "i", "display_amount": "i", "vars": "power_vars" },
   "power_vars": {
     "SelfDamage": "i", "HasGainedBlockThisTurn": "i", "Facing": "i", "Block": "i",
-    "Stolen": "i", "Damage": "i", "ExtraMultiClawCount": "i", "VoidFormCardsPlayedThisTurn": "i"
+    "Stolen": "i", "Damage": "i", "ExtraMultiClawCount": "i", "VoidFormCardsPlayedThisTurn": "i", "Gold": "i"
   },
   "relic": {
     "id": "s", "name": "s", "counter": "i", "stack_count": "i", "is_wax": "b", "is_melted": "b", "status": "s"
