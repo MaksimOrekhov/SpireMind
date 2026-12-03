@@ -171,6 +171,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("events", type=Path, nargs="+")
     parser.add_argument("--captures", type=Path, required=True)
+    parser.add_argument("--by-character", action="store_true",
+                        help="Report each character and unattributed events separately")
     args = parser.parse_args()
     events = [
         json.loads(row)
@@ -178,7 +180,26 @@ def main():
         for row in file.read_text(encoding="utf-8-sig").splitlines()
         if row.strip()
     ]
-    print(json.dumps(summarize(events, load_captures(args.captures)), indent=2))
+    captures = load_captures(args.captures)
+    if args.by_character:
+        characters = {
+            position(event): event["character"]
+            for event in events
+            if position(event) is not None and isinstance(event.get("character"), str)
+        }
+        groups = defaultdict(list)
+        for event in events:
+            groups[characters.get(position(event), "unattributed")].append(event)
+        result = {}
+        for character, group in sorted(groups.items()):
+            result[character] = summarize(group, captures)
+            result[character]["scored_checkpoints"] = dict(Counter(
+                event["model"]["file"] for event in group
+                if event["status"] == "ok" and "model" in event
+            ))
+    else:
+        result = summarize(events, captures)
+    print(json.dumps(result, indent=2))
 
 
 if __name__ == "__main__":

@@ -6,7 +6,7 @@ use super::{
     powers::{self, Owner},
     relics,
 };
-use crate::{Failure, Result, contract::Context};
+use crate::{Failure, Result, contract::Context, model};
 
 pub const MOD: &str = "0.11.10";
 
@@ -583,11 +583,12 @@ pub(super) fn map(value: &Value) -> Result<Value> {
         return Err(schema("unique map nodes"));
     }
     let boss = point(&m["boss"])?;
+    let second = point(&m["second_boss"]).ok();
     for n in graph {
         let (_, row) = point(n)?;
         for child in list(n, "children", 16)? {
             let p = point(child)?;
-            if p.1 <= row || (!coords.contains(&p) && p != boss) {
+            if p.1 <= row || (!coords.contains(&p) && p != boss && Some(p) != second) {
                 return Err(schema("map edge"));
             }
         }
@@ -595,23 +596,26 @@ pub(super) fn map(value: &Value) -> Result<Value> {
     Ok(m)
 }
 
-fn run_state(value: &Value) -> Result<Value> {
+fn run_state(value: &Value, context: Context) -> Result<Value> {
     let mut run = object(
         value,
         "gold hp max_hp potions potion_slot_count relics master_deck ascension game_mode character is_last_act awaiting_second_boss",
         "unlocked_epochs dominion seed rng encounter_queue event_queue",
         "run_state",
     )?;
-    if string(&run, "game_mode")? != "standard" || string(&run, "character")? != "IRONCLAD" {
+    let character = model::observed_character(&run)?;
+    if string(&run, "game_mode")? != "standard"
+        || (context == Context::Combat && character != sts2_core::CharacterId::Ironclad)
+    {
         return Err(Failure::new(
             "unsupported_run",
-            "Only solo standard Ironclad is supported",
+            "A standard solo run is required and other characters need native-current for combat",
         ));
     }
     if !super::supported_ascension(number(&run, "ascension", 10)?) {
         return Err(Failure::new(
             "unsupported_ascension",
-            "Only A0–A3 and A10 are admitted by this Ironclad bridge",
+            "Only A0–A3 and A10 are admitted by this bridge",
         ));
     }
     number(&run, "gold", 100_000)?;
@@ -735,7 +739,7 @@ fn project(
     }
     number(&b, "floor", 100)?;
     string(&b, "act_name")?;
-    b["run_state"] = run_state(&b["run_state"])?;
+    b["run_state"] = run_state(&b["run_state"], context)?;
     if !b["map"].is_null() {
         b["map"] = map(&b["map"])?;
     }

@@ -2,9 +2,12 @@
 use std::{collections::BTreeSet, sync::OnceLock};
 
 use serde_json::{Map, Value, json};
-use sts2_advisor::{board, combat_mirror, instinct_combat, instinct_screens::norm_id};
+use sts2_advisor::{
+    board, combat_mirror, instinct_combat,
+    instinct_screens::{self, norm_id},
+};
 use sts2_core::{
-    CombatState, MonsterKind, RelicKind, cards::EnchantmentId, run_manager::RunManager,
+    CharacterId, CombatState, MonsterKind, RelicKind, cards::EnchantmentId, run_manager::RunManager,
 };
 use sts2_e2e::snapshot::{engine_counter, engine_counter_unshown};
 
@@ -13,11 +16,37 @@ use super::{
     observation::{self, MOD, Observation, boolean, list, number, schema, string},
     relics,
 };
-use crate::{Failure, Result, contract::Context};
+use crate::{Failure, Result, contract::Context, model};
 
 pub(super) const VERSION: u8 = 1;
 pub(super) const PROFILE: &str = "native-current-v1";
 pub(super) const CAPABILITY: &str = "spiremind_native_current";
+pub(super) const ENERGY_SPENT: &str = "energy_spent_this_turn";
+pub(super) const FINISHED_PLAYS: &str = "finished_card_plays_this_combat";
+
+pub(super) fn observes_card(board: &Value, id: &str) -> bool {
+    [
+        &board["hand"],
+        &board["draw_pile"]["cards"],
+        &board["discard_pile"]["cards"],
+        &board["exhaust_pile"]["cards"],
+    ]
+    .into_iter()
+    .flat_map(|pile| pile.as_array().into_iter().flatten())
+    .any(|card| instinct_screens::registry_id(&card["id"]) == id)
+}
+
+pub(super) fn require_live_card_history(board: &Value) -> Result<()> {
+    for (id, field) in [("HELIX_DRILL", ENERGY_SPENT), ("GOLD_AXE", FINISHED_PLAYS)] {
+        if observes_card(board, id) && number(&board["player"], field, i32::MAX as u64).is_err() {
+            return Err(fail(
+                "native_current_card_history",
+                format!("Missing current history for {id}"),
+            ));
+        }
+    }
+    Ok(())
+}
 
 fn project(value: &Value, shape: &Value, schema_root: &Value) -> Result<Value> {
     if value.is_null() {
@@ -61,6 +90,151 @@ fn project(value: &Value, shape: &Value, schema_root: &Value) -> Result<Value> {
 
 fn fail(code: &'static str, message: impl Into<String>) -> Failure {
     Failure::new(code, message)
+}
+
+fn import_sly(board: &Value, wire: &mut Value) {
+    for pile in ["hand", "draw_pile", "discard_pile", "exhaust_pile"] {
+        let hand = pile == "hand";
+        let cards = if hand {
+            &board[pile]
+        } else {
+            &board[pile]["cards"]
+        };
+        let key = if hand { "flags" } else { "pile_flags" };
+        for (card, entry) in cards
+            .as_array()
+            .into_iter()
+            .flatten()
+            .zip(wire["deck"][pile].as_array_mut().into_iter().flatten())
+        {
+            let flag = if card["sly"] == true {
+                "sly"
+            } else if card["sly_this_turn"] == true {
+                "sly_turn"
+            } else {
+                continue;
+            };
+            // The pinned parser restores the correct lifetime using its own flags.
+            if entry[key].is_null() {
+                entry[key] = json!([]);
+            }
+            entry[key]
+                .as_array_mut()
+                .expect("wire flags")
+                .push(json!(flag));
+        }
+    }
+}
+
+fn import_power_tally(
+    source: &Value,
+    translated: &mut Value,
+    kind: &str,
+    field: &str,
+    code: &'static str,
+) -> Result<()> {
+    let missing = || fail(code, format!("Missing current {kind} tally"));
+    let matches = |p: &Value, key: &str| {
+        let id = norm_id(&p[key]);
+        id.strip_suffix("POWER").unwrap_or(&id) == kind
+    };
+    let mut counters = list(source, "powers", 64)?
+        .iter()
+        .filter(|p| matches(p, "id"))
+        .map(|power| number(&power["vars"], field, i32::MAX as u64).map_err(|_| missing()));
+    for power in translated
+        .get_mut("powers")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+        .filter(|p| matches(p, "name"))
+    {
+        power["counter"] = json!(counters.next().ok_or_else(missing)??);
+    }
+    if counters.next().is_some() {
+        return Err(missing());
+    }
+    Ok(())
+}
+
+fn verify_character_state(
+    board: &Value,
+    fight: &CombatState,
+    character: CharacterId,
+) -> Result<()> {
+    use sts2_core::{card_by_uid, card_printed_star_cost, creature_by_id, effective_star_cost};
+
+    if character == CharacterId::Regent && board["player"]["stars"] != fight.player.stars {
+        return Err(fail(
+            "native_current_stars",
+            "The current star count changed in import",
+        ));
+    }
+    for (card, &uid) in list(board, "hand", 32)?.iter().zip(&fight.player.hand) {
+        let c = card_by_uid(&fight.cards, uid).ok_or_else(|| schema("native card identity"))?;
+        if card_printed_star_cost(c.card_id, fight.game_version) > 0
+            && (card["star_cost"] != effective_star_cost(c)
+                || card["persistent_star_cost"].as_i64().is_none())
+        {
+            return Err(fail(
+                "native_current_stars",
+                "The star cost of a hand card is unconfirmed",
+            ));
+        }
+    }
+    if character == CharacterId::Defect || board["orb_capacity"].as_u64().is_some_and(|n| n > 0) {
+        let output = sts2_wire::emit::combat_state_to_value(fight)
+            .map_err(|e| fail("native_current_orbs", e.to_string()))?;
+        let actual = list(board, "orbs", 16)?;
+        let copied = output["player"]["orbs"]
+            .as_array()
+            .map_or(&[][..], Vec::as_slice);
+        let matches = actual.iter().zip(copied).all(|(a, b)| {
+            let id = format!(
+                "{}ORB",
+                b["type"].as_str().unwrap_or_default().to_ascii_uppercase()
+            );
+            norm_id(&a["id"]) == id
+                && a["passive_value"] == b["passive"]
+                && a["evoke_value"] == b["evoke"]
+        });
+        if board["orb_capacity"] != fight.player.orbs.capacity
+            || actual.len() != copied.len()
+            || !matches
+        {
+            return Err(fail(
+                "native_current_orbs",
+                "Orb identities, order, capacity or values changed in import",
+            ));
+        }
+    }
+    if character == CharacterId::Necrobinder {
+        let mut osty = list(board, "pets", 16)?
+            .iter()
+            .filter(|p| norm_id(&p["id"]) == "OSTY");
+        let game = osty.next();
+        let pet = fight
+            .player
+            .pet_uid
+            .and_then(|id| creature_by_id(&fight.creatures, id.0));
+        let same = match (game, pet) {
+            (None, None) => true,
+            (Some(g), Some(p)) => {
+                g["hp"] == p.current_hp.max(0)
+                    && g["max_hp"] == p.max_hp
+                    && g["block"] == p.block
+                    && g["is_alive"] == (p.current_hp > 0)
+            }
+            _ => false,
+        };
+        if osty.next().is_some() || !same {
+            return Err(fail(
+                "native_current_osty",
+                "The current Osty state changed in import",
+            ));
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn sanitize(raw: &Value) -> Result<Observation> {
@@ -115,8 +289,8 @@ pub(super) fn project_frame(raw: &Value) -> Result<Value> {
 
 fn verify_board(b: &Value) -> Result<()> {
     let run = &b["run_state"];
+    let character = model::observed_character(run)?;
     if run["game_mode"] != "standard"
-        || run["character"] != "IRONCLAD"
         || !run["ascension"]
             .as_u64()
             .is_some_and(super::supported_ascension)
@@ -124,8 +298,22 @@ fn verify_board(b: &Value) -> Result<()> {
     {
         return Err(fail(
             "unsupported_run",
-            "Native current supports solo standard Ironclad at A0–A3 or A10",
+            "Native current supports standard solo runs at A0–A3 or A10",
         ));
+    }
+    if character == CharacterId::Regent {
+        number(&b["player"], "stars", 100_000).map_err(|_| {
+            fail(
+                "native_current_stars",
+                "Regent requires the current star count from the observer",
+            )
+        })?;
+    }
+    if character == CharacterId::Defect {
+        let capacity = number(b, "orb_capacity", 16)?;
+        if list(b, "orbs", 16)?.len() as u64 > capacity {
+            return Err(schema("Defect orb count and capacity"));
+        }
     }
     let max_hp = number(run, "max_hp", 100_000)?;
     if max_hp == 0
@@ -403,11 +591,36 @@ pub(super) fn reconstruct(board: &Value, rm: &mut RunManager) -> Result<()> {
     for pile in ["draw_pile", "discard_pile", "exhaust_pile", "play_pile"] {
         stamp(&mut current[pile]["cards"]);
     }
-    let (wire, warnings) =
-        board::combat_wire(&current, Some("Ironclad"), rm.ascension_level.into(), 0, 0)
+    let character = sts2_wire::emit::names::character_str(rm.character_id);
+    let (mut wire, warnings) =
+        board::combat_wire(&current, Some(character), rm.ascension_level.into(), 0, 0)
             .map_err(|e| fail("native_current_board", e.to_string()))?;
     if !warnings.is_empty() {
         return Err(fail("native_current_board_warning", warnings.join(" | ")));
+    }
+    import_sly(&current, &mut wire);
+    import_power_tally(
+        &current["player"],
+        &mut wire["player"],
+        "VOIDFORM",
+        "VoidFormCardsPlayedThisTurn",
+        "native_current_void_form",
+    )?;
+    for (enemy, translated) in current["enemies"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .zip(wire["encounter"].as_array_mut().into_iter().flatten())
+    {
+        // The producer's DynamicVars.Gold is the amount already stolen.
+        // The amount field remains the gain on the next hit.
+        import_power_tally(
+            enemy,
+            translated,
+            "THIEVERY",
+            "Gold",
+            "native_current_thievery",
+        )?;
     }
     let mirror = combat_mirror::build_state(&wire)
         .map_err(|e| fail("native_current_mirror", e.to_string()))?;
@@ -431,6 +644,13 @@ pub(super) fn reconstruct(board: &Value, rm: &mut RunManager) -> Result<()> {
         ));
     }
     let mut fight = mirror.state;
+    if fight.player.character != Some(rm.character_id) {
+        return Err(fail(
+            "native_current_character",
+            "The reconstructed character differs from the run",
+        ));
+    }
+    verify_character_state(board, &fight, rm.character_id)?;
     if let Some((hp, counter)) = paels_legion {
         if !fight
             .relics
@@ -449,6 +669,16 @@ pub(super) fn reconstruct(board: &Value, rm: &mut RunManager) -> Result<()> {
         current["pets"] = board["pets"].clone();
     }
     restore_potion_slots(board, &mut fight)?;
+    // Older sanitized archives lack these fields and preserve their legacy
+    // interpretation. Session admission requires them for live observations.
+    if !board["player"][ENERGY_SPENT].is_null() {
+        fight.combat_log.energy_spent_this_turn =
+            number(&board["player"], ENERGY_SPENT, i32::MAX as u64)? as i32;
+    }
+    if !board["player"][FINISHED_PLAYS].is_null() {
+        fight.combat_log.player_card_plays_this_combat =
+            number(&board["player"], FINISHED_PLAYS, i32::MAX as u64)? as u32;
+    }
     fight.run_rng = rm.run_state.rng.clone();
     fight.enemy_side_capture = None;
     fight.enemy_side_replay = None;

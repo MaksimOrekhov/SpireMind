@@ -151,9 +151,17 @@ fn screen_actions(obs: &Observation, rm: &RunManager) -> Result<BTreeMap<Action,
                         && card["costs_x"].as_bool() != Some(engine.is_x_cost()))
                     || card["effective_cost"].as_i64() != Some(i64::from(game_cost))
                 {
-                    return Err(coverage(
-                        "Card identity, upgrade or effective cost changed during reconstruction",
-                    ));
+                    return Err(coverage(&format!(
+                        "Hand slot {i}: observed {} upgrade {} cost {} X {}, engine {} upgrade {} cost {} X {}",
+                        card["id"],
+                        card["upgrade_level"],
+                        card["effective_cost"],
+                        card["costs_x"],
+                        engine.card_id.to_python_name(),
+                        engine.upgrade_level(),
+                        game_cost,
+                        engine.is_x_cost()
+                    )));
                 }
                 if boolean(card, "playable")? {
                     for target in targets(b, card)? {
@@ -280,10 +288,20 @@ fn screen_actions(obs: &Observation, rm: &RunManager) -> Result<BTreeMap<Action,
                     .iter()
                     .find(|node| node["col"] == col && node["row"] == row)
                     .map_or_else(
-                        || n["type"] == "Boss" && point(&b["map"]["boss"]).ok() == Some((col, row)),
+                        || {
+                            n["type"] == "Boss"
+                                && ["boss", "second_boss"]
+                                    .iter()
+                                    .any(|name| point(&b["map"][name]).ok() == Some((col, row)))
+                        },
                         |node| node["type"] == n["type"],
                     );
-                if !game_indexes.insert(index) || !visible_type_matches || (!grid.grid.contains_key(&position) && !grid.boss.is_some_and(|boss| grid.point(boss).coord == position))
+                let reconstructed_point = grid.grid.contains_key(&position)
+                    || [grid.boss, grid.second_boss]
+                        .into_iter()
+                        .flatten()
+                        .any(|boss| grid.point(boss).coord == position);
+                if !game_indexes.insert(index) || !visible_type_matches || !reconstructed_point
                     || actions.insert(Action::Move(col),json!({"kind":"move","node_index":index,"col":col,"row":row,"room_type":n["type"]})).is_some() {
                     return Err(coverage("Ambiguous reachable node or unmatched map coordinate"));
                 }
@@ -541,9 +559,10 @@ pub(super) fn reconstruct(obs: &Observation) -> Result<RunManager> {
     let (mut rm, notes) = graft::graft_run(&board, BUILD.as_str())
         .map_err(|_| rebuild("Upstream seedless run graft did not reconstruct the state"))?;
     if !notes.is_empty() {
-        return Err(rebuild(
-            "Upstream run graft reported missing data or approximated placement",
-        ));
+        return Err(rebuild(&format!(
+            "Upstream run graft: {}",
+            notes.join(" | ")
+        )));
     }
     match obs.context {
         Context::Combat if board.get("native_current").is_some() => {

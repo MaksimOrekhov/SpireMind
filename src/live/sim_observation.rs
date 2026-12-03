@@ -166,6 +166,7 @@ fn map(rm: &RunManager) -> Result<Value> {
     let boss_row = boss["row"]
         .as_i64()
         .ok_or_else(|| projection("No visible boss"))?;
+    let second = &full["second_boss"];
     let nodes = rows(&full["rows"])
         .iter()
         .flat_map(rows)
@@ -178,10 +179,15 @@ fn map(rm: &RunManager) -> Result<Value> {
         .map(|p| json!({"col":p.col,"row":p.row}))
         .collect::<Vec<_>>();
     let columns = graph.grid.keys().map(|p| p.col).max().unwrap_or(6) + 1;
-    Ok(json!({
+    let mut public = json!({
         "current":full["current_coord"],"boss":point(boss),
-        "row_count":boss_row+1,"col_count":columns,"nodes":nodes,"visited":visited
-    }))
+        "row_count":second["row"].as_i64().unwrap_or(boss_row)+1,
+        "col_count":columns,"nodes":nodes,"visited":visited
+    });
+    if second.is_object() {
+        public["second_boss"] = json!({"col":second["col"],"row":second["row"]});
+    }
+    Ok(public)
 }
 
 pub(super) fn combat(rm: &RunManager, actions: &Value) -> Result<Value> {
@@ -355,7 +361,7 @@ pub(super) fn combat_from(rm: &RunManager, cs: &CombatState, actions: &Value) ->
         "capabilities":{"spiremind_lease":1,"spiremind_power_visibility":1,"spiremind_card_status":1,"spiremind_potion_targets":1,
             "spiremind_relic_witness":1,"spiremind_power_tooltip":1},
         "map":map(rm)?,"player":public_player,"enemies":enemies,
-        "run_state":{"character":"IRONCLAD","game_mode":"standard","ascension":rm.ascension_level,
+        "run_state":{"character":run_wire_character(rm),"game_mode":"standard","ascension":rm.ascension_level,
             "hp":player["hp"],"max_hp":player["max_hp"],"gold":run_wire::gold(rm),"relics":relics,
             "master_deck":run.master_deck.iter().map(card_model).collect::<Vec<_>>(),
             "potions":belt,"potion_slot_count":belt.len()},
@@ -403,5 +409,116 @@ pub(super) fn combat_from(rm: &RunManager, cs: &CombatState, actions: &Value) ->
         .as_object_mut()
         .expect("constructed object")
         .remove("play_pile_count");
+    Ok(board)
+}
+
+fn run_wire_character(rm: &RunManager) -> String {
+    sts2_wire::emit::names::character_str(rm.character_id).to_ascii_uppercase()
+}
+
+pub(super) fn screen(
+    rm: &RunManager,
+    context: crate::contract::Context,
+    actions: &[Value],
+) -> Result<Value> {
+    use crate::contract::Context::{CardReward, Combat, Map};
+    let run = &rm.run_state;
+    let belt: Vec<_> =
+        (0..run.potion_belt_cap())
+            .map(|slot| {
+                run.potions.get(slot).map_or_else(|| json!({"slot":slot,"empty":true}), |p| {
+            json!({"slot":slot,"empty":false,"id":p.python_name(),"name":p.python_name(),
+                "usage":"CombatOnly","can_use":false,"requires_target":false,"target_type":"Self"})
+        })
+            })
+            .collect();
+    let relics: Vec<_> = run
+        .relics
+        .iter()
+        .map(|relic| {
+            let id = relic.to_python_name();
+            let value = i64::from(run.relic_counters.get(relic).copied().unwrap_or_default());
+            let mut result = json!({"id":id,"name":id});
+            if let Some(counter) = snapshot::display_counter(id, value) {
+                result["counter"] = json!(counter);
+            }
+            result
+        })
+        .collect();
+    let act = match run.act_index {
+        1 => format!("{:?}", run.act1),
+        2 => "Hive".to_owned(),
+        _ => "Glory".to_owned(),
+    };
+    let room = run
+        .current_room
+        .map_or_else(|| "Map".to_owned(), |r| format!("{:?}", r.room_type));
+    let mut board = json!({
+        "type":"advice_request","request_id":"a1","state_id":1,
+        "game_version":BUILD.as_str(),"mod_version":super::observation::MOD,
+        "player_count":1,"act":run.act_index,"act_name":act,"floor":run.game_floor(),
+        "current_room":room,"map":map(rm)?,
+        "run_state":{"character":run_wire_character(rm),"game_mode":"standard","ascension":rm.ascension_level,
+            "hp":run.current_hp,"max_hp":run.max_hp,"gold":run_wire::gold(rm),"relics":relics,
+            "master_deck":run.master_deck.iter().map(card_model).collect::<Vec<_>>(),
+            "potions":belt,"potion_slot_count":belt.len(),"is_last_act":run.act_index == 3,
+            "awaiting_second_boss":run.awaiting_second_boss()}
+    });
+    match context {
+        CardReward => {
+            let upgrades = rm.card_reward_upgraded_flags();
+            let enchantments = run_wire::card_reward_option_enchantments(rm);
+            let cards: Vec<_> = rm
+                .card_reward_options()
+                .iter()
+                .enumerate()
+                .map(|(index, id)| {
+                    let name = id.to_python_name();
+                    let mut card = json!({"index":index,"id":name,"name":name,
+                    "upgrade_level":u8::from(upgrades.get(index).copied().unwrap_or(false))});
+                    if let Some(Some((enchantment, amount))) = enchantments.get(index) {
+                        card["enchantment"] = json!(enchantment);
+                        card["enchantment_amount"] = json!(amount);
+                    }
+                    card
+                })
+                .collect();
+            board["advice_for"] = json!("card_reward");
+            board["cards"] = json!(cards);
+            board["can_skip"] = json!(
+                actions
+                    .iter()
+                    .any(|a| a["action"] == "pick_card_reward" && a["idx"].is_null())
+            );
+        }
+        Map => {
+            let graph = &board["map"];
+            let row = graph["current"]["row"].as_i64().unwrap_or(0) + 1;
+            let nodes = rows(&graph["nodes"]);
+            let options = actions
+                .iter()
+                .filter(|a| a["action"] == "move")
+                .enumerate()
+                .map(|(index, a)| {
+                    let col = &a["col"];
+                    let ty = nodes
+                        .iter()
+                        .find(|n| n["col"] == *col && n["row"] == row)
+                        .map(|n| n["type"].clone())
+                        .or_else(|| {
+                            ["boss", "second_boss"]
+                                .iter()
+                                .any(|name| graph[name]["col"] == *col && graph[name]["row"] == row)
+                                .then(|| json!("Boss"))
+                        })
+                        .ok_or_else(|| projection("A simulator map move has no observed node"))?;
+                    Ok(json!({"index":index,"row":row,"col":col,"type":ty}))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            board["advice_for"] = json!("map_select");
+            board["nodes"] = json!(options);
+        }
+        Combat => return Err(projection("Combat needs the native board projector")),
+    }
     Ok(board)
 }

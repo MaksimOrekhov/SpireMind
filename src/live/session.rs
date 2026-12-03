@@ -29,7 +29,7 @@ struct HandBack {
 #[derive(Serialize)]
 struct Capabilities {
     coach: u8,
-    instinct: [InstinctTarget; 2],
+    instinct: Vec<InstinctTarget>,
     spiremind_lease: u8,
     #[serde(skip_serializing_if = "Option::is_none")]
     spiremind_hud: Option<u8>,
@@ -56,10 +56,16 @@ impl Ack {
             },
             capabilities: Capabilities {
                 coach: 2,
-                instinct: ["v0.111.0", "v0.111.1"].map(|game_version| InstinctTarget {
-                    character: "IRONCLAD",
-                    game_version,
-                }),
+                instinct: sts2_e2e::env::characters_for(crate::model::BUILD)
+                    .iter()
+                    .flat_map(|&id| {
+                        let character = sts2_wire::emit::names::character_str(id);
+                        ["v0.111.0", "v0.111.1"].map(|game_version| InstinctTarget {
+                            character,
+                            game_version,
+                        })
+                    })
+                    .collect(),
                 spiremind_lease: 1,
                 spiremind_hud: hud.then_some(super::hud::VERSION),
             },
@@ -90,6 +96,8 @@ pub enum Event {
 
 struct MapPosition {
     version: String,
+    character: sts2_core::CharacterId,
+    ascension: u64,
     act: u64,
     floor: u64,
     map: Value,
@@ -201,10 +209,20 @@ impl Session {
         raw: &Value,
         position: Position,
     ) -> Result<Observation> {
-        if observation::context(raw)? != Context::Combat {
+        let context = observation::context(raw)?;
+        if crate::model::observed_character(&raw["run_state"])? != sts2_core::CharacterId::Ironclad
+            && raw["capabilities"]["spiremind_allchar"] != 1
+        {
+            return Err(Failure::new(
+                "allchar_producer_required",
+                "Install the AllChar observer build for this character",
+            ));
+        }
+        if context != Context::Combat {
             return self.observe(raw, position);
         }
         let mut observation = super::native_current::sanitize(raw)?;
+        super::native_current::require_live_card_history(&observation.board)?;
         self.attach_map(&mut observation, position)?;
         Ok(observation)
     }
@@ -214,11 +232,15 @@ impl Session {
         let version = string(b, "game_version")?.to_owned();
         let act = number(b, "act", 3)?;
         let floor = number(b, "floor", 100)?;
-        if self
-            .map
-            .as_ref()
-            .is_some_and(|m| m.version != version || m.act != act || m.floor > floor)
-        {
+        let character = crate::model::observed_character(&b["run_state"])?;
+        let ascension = number(&b["run_state"], "ascension", 10)?;
+        if self.map.as_ref().is_some_and(|m| {
+            m.version != version
+                || m.character != character
+                || m.ascension != ascension
+                || m.act != act
+                || m.floor > floor
+        }) {
             self.map = None;
             self.choice = None;
         }
@@ -234,6 +256,8 @@ impl Session {
             }
             self.map = Some(MapPosition {
                 version,
+                character,
+                ascension,
                 act,
                 floor,
                 map: b["map"].clone(),

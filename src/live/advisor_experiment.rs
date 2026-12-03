@@ -72,7 +72,7 @@ fn combat_action(value: &Value) -> Value {
     }
 }
 
-fn board_actions(cs: &CombatState) -> Result<Actions> {
+pub(super) fn board_actions(cs: &CombatState) -> Result<Actions> {
     let targets = BoardTargets::of(cs);
     rows(&emit::legal_actions(cs))
         .iter()
@@ -116,6 +116,7 @@ fn stock_power_vars(board: &mut Value, wire: &Value) {
             "POSSESS_STRENGTH" | "POSSESS_SPEED" => "Stolen",
             "THE_BOMB" => "Damage",
             "PAINFUL_STABS" => "ExtraMultiClawCount",
+            "VOID_FORM" => "VoidFormCardsPlayedThisTurn",
             _ => continue,
         };
         p["vars"][key] = native["counter"].clone();
@@ -207,9 +208,166 @@ fn stock_board(
     Ok(frame)
 }
 
+pub(super) fn allchar_frame(rm: &RunManager, cs: &CombatState) -> Result<Value> {
+    use sts2_core::CharacterId;
+    let actions = emit::legal_actions(cs);
+    let mut frame = stock_board(rm, cs, &actions, 0)?;
+    seedless(&mut frame);
+    frame["native_current"] = json!(super::native_current::VERSION);
+    let available = frame["available_actions"]
+        .as_array_mut()
+        .expect("action verbs");
+    if !available.contains(&json!("PLAY")) {
+        available.push(json!("PLAY"));
+    }
+    for enemy in frame["enemies"].as_array_mut().into_iter().flatten() {
+        enemy["current_move"] = enemy["next_move_id"].take();
+    }
+    let wire = emit::combat_state_to_value(cs).map_err(|e| failure("stock_projection", e))?;
+    // The pinned simulator emitter falls back to Amount for this power.
+    // The actual producer publishes DisplayAmount, the remaining budget.
+    for enemy in frame["enemies"].as_array_mut().into_iter().flatten() {
+        let Some(native) = rows(&wire["encounter"])
+            .iter()
+            .find(|e| e["uid"] == enemy["combat_id"])
+        else {
+            continue;
+        };
+        for power in enemy["powers"]
+            .as_array_mut()
+            .into_iter()
+            .flatten()
+            .filter(|p| matches!(p["id"].as_str(), Some("HARDENED_SHELL" | "THIEVERY")))
+        {
+            let current = rows(&native["powers"])
+                .iter()
+                .find(|p| p["name"] == power["id"])
+                .ok_or_else(|| failure("stock_projection", "Missing original enemy power"))?;
+            let spent = current["counter"]
+                .as_i64()
+                .ok_or_else(|| failure("stock_projection", "Missing enemy power accumulator"))?;
+            if power["id"] == "THIEVERY" {
+                power["vars"]["Gold"] = json!(spent);
+            } else {
+                let amount = current["amount"]
+                    .as_i64()
+                    .ok_or_else(|| failure("stock_projection", "Missing shell amount"))?;
+                power["display_amount"] = json!(amount - spent);
+            }
+        }
+    }
+    let player = &wire["player"];
+    if rm.character_id == CharacterId::Regent {
+        frame["player"]["stars"] = json!(cs.player.stars);
+    }
+    if rm.character_id == CharacterId::Defect {
+        frame["orb_capacity"] = json!(cs.player.orbs.capacity);
+        frame["orbs"] = json!(rows(&player["orbs"]).iter().map(|orb| {
+            let kind = orb["type"].as_str().expect("upstream orb type");
+            let id = format!("{}_ORB", kind.to_ascii_uppercase());
+            json!({"id":id,"name":id,"passive_value":orb["passive"],"evoke_value":orb["evoke"]})
+        }).collect::<Vec<_>>());
+    }
+    if let Some(pet) = cs
+        .player
+        .pet_uid
+        .and_then(|uid| creature_by_id(&cs.creatures, uid.0))
+    {
+        let osty = &player["osty"];
+        if rm.character_id == CharacterId::Necrobinder && osty.is_object() {
+            frame["pets"] = json!([{"id":"OSTY","name":"OSTY","combat_id":pet.id.get(),
+                "hp":osty["hp"],"max_hp":osty["max_hp"],"block":osty["block"],
+                "is_alive":osty["alive"],"is_hittable":osty["alive"],"powers":[],"intents":[]}]);
+        }
+    }
+    for (name, uids) in [
+        ("hand", cs.player.hand.as_slice()),
+        ("draw_pile", cs.player.draw.as_slice()),
+        ("discard_pile", cs.player.discard.as_slice()),
+        ("exhaust_pile", cs.player.exhaust.as_slice()),
+        ("play_pile", cs.player.play.as_slice()),
+    ] {
+        let hand = name == "hand";
+        let cards = if hand {
+            &mut frame[name]
+        } else {
+            &mut frame[name]["cards"]
+        };
+        for ((card, &uid), w) in cards
+            .as_array_mut()
+            .into_iter()
+            .flatten()
+            .zip(uids)
+            .zip(rows(&wire["deck"][name]))
+        {
+            let c = card_by_uid(&cs.cards, uid)
+                .ok_or_else(|| failure("stock_projection", "Missing card"))?;
+            if hand {
+                card["instance_id"] = json!(u64::from(uid.get()) + 1);
+                card["costs_x"] = json!(c.is_x_cost());
+            }
+            if c.is_x_cost() {
+                card["effective_cost"] = json!(cs.player.energy.max(0));
+            }
+            if w["base_star_cost"].as_i64().is_some_and(|cost| cost > 0) {
+                card["star_cost"] = json!(sts2_core::effective_star_cost(c));
+                let mut persistent = *c;
+                persistent.set_combat_var(sts2_core::cards::VarKey::StarCostFreeThisTurn, 0);
+                card["persistent_star_cost"] = json!(sts2_core::effective_star_cost(&persistent));
+            }
+            if ["flags", "pile_flags"]
+                .iter()
+                .any(|key| rows(&w[key]).contains(&json!("sly")))
+            {
+                card["sly"] = json!(true);
+            }
+            if ["flags", "pile_flags"]
+                .iter()
+                .any(|key| rows(&w[key]).contains(&json!("sly_turn")))
+            {
+                card["sly_this_turn"] = json!(true);
+            }
+        }
+    }
+    let targets = BoardTargets::of(cs);
+    for potion in frame["potions"].as_array_mut().into_iter().flatten() {
+        // The target registry omits some potions whose actual legal action
+        // explicitly has no target (Ambergris). Trust the action emitter in
+        // this simulator projection. The live game still provides its own witness.
+        if potion["target_type"] == "Unknown" && potion["can_use"] == true {
+            let slot = &potion["slot"];
+            let mut eligible = rows(&actions)
+                .iter()
+                .filter(|a| a["action"] == "drink_potion" && a["slot"] == *slot);
+            if eligible.clone().next().is_some()
+                && eligible.all(|a| a.get("target_index").is_some_and(Value::is_null))
+            {
+                potion["target_type"] = json!("None");
+            }
+        }
+        if let Some(indices) = potion.get_mut("valid_target_indices") {
+            *indices = json!(
+                rows(indices)
+                    .iter()
+                    .filter_map(|t| targets.to_board(t.as_i64()?))
+                    .collect::<Vec<_>>()
+            );
+        }
+    }
+    frame["run_state"]["potions"] = frame["potions"].clone();
+    use super::native_current::{ENERGY_SPENT, FINISHED_PLAYS, observes_card};
+    if observes_card(&frame, "HELIX_DRILL") {
+        frame["player"][ENERGY_SPENT] = json!(cs.combat_log.energy_spent_this_turn);
+    }
+    if observes_card(&frame, "GOLD_AXE") {
+        frame["player"][FINISHED_PLAYS] = json!(cs.combat_log.player_card_plays_this_combat);
+    }
+    Ok(frame)
+}
+
 /// A fresh run context from the public map. The only rich input is the
 /// current combat; no real run manager or future run queue reaches policy.
-fn candidate_run(frame: &Value, source: &CombatState) -> Result<RunManager> {
+pub(super) fn candidate_run(frame: &Value, source: &CombatState) -> Result<RunManager> {
     let mut visible = frame.clone();
     seedless(&mut visible);
     let (mut rm, notes) = graft::graft_run(&visible, model::BUILD.as_str())
@@ -262,7 +420,7 @@ fn candidate_run(frame: &Value, source: &CombatState) -> Result<RunManager> {
 }
 
 #[derive(PartialEq)]
-struct FirstPolicy {
+pub(super) struct FirstPolicy {
     action: Action,
     classes: Vec<usize>,
     members: Vec<Vec<usize>>,
@@ -270,7 +428,20 @@ struct FirstPolicy {
     logits: Vec<f32>,
 }
 
-fn policy_difference(expected: &FirstPolicy, other: &FirstPolicy) -> Vec<String> {
+pub(super) fn policy_probability_distance(a: &FirstPolicy, b: &FirstPolicy) -> Option<f64> {
+    if a.classes != b.classes
+        || a.members != b.members
+        || a.logits.is_empty()
+        || b.logits.is_empty()
+    {
+        return None;
+    }
+    let a = sts2_e2e::net::softmax(&a.logits);
+    let b = sts2_e2e::net::softmax(&b.logits);
+    Some(a.iter().zip(b).map(|(x, y)| (x - y).abs()).sum::<f64>() / 2.0)
+}
+
+pub(super) fn policy_difference(expected: &FirstPolicy, other: &FirstPolicy) -> Vec<String> {
     let mut fields = Vec::new();
     if expected.action != other.action {
         fields.push("preferred action".into());
@@ -291,7 +462,11 @@ fn policy_difference(expected: &FirstPolicy, other: &FirstPolicy) -> Vec<String>
     fields
 }
 
-fn candidate_policy(net: &E2eNet, mut rm: RunManager, expected: &Actions) -> Result<FirstPolicy> {
+pub(super) fn candidate_policy(
+    net: &E2eNet,
+    mut rm: RunManager,
+    expected: &Actions,
+) -> Result<FirstPolicy> {
     let cs = rm
         .combat
         .as_ref()

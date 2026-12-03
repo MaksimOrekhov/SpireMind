@@ -4,11 +4,12 @@
     <TargetFramework>net9.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <ObserverSourceDir Condition="'$(ObserverSourceDir)' == ''">../../.local/observer-source/spire-mentor-mod</ObserverSourceDir>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../../.local/observer-source/spire-mentor-mod/SpireMindLease.cs" Link="SpireMindLease.cs" />
+    <Compile Include="$(ObserverSourceDir)/SpireMindLease.cs" Link="SpireMindLease.cs" />
     <Compile Include="../../patches/SpireMindCurrent.cs" Link="SpireMindCurrent.cs" />
     <Compile Include="../../patches/SpireMindHudProtocol.cs" Link="SpireMindHudProtocol.cs" />
-    <Compile Include="../../.local/observer-source/spire-mentor-mod/SpireMindCurrentSchema.cs" Link="SpireMindCurrentSchema.cs" />
+    <Compile Include="$(ObserverSourceDir)/SpireMindCurrentSchema.cs" Link="SpireMindCurrentSchema.cs" />
   </ItemGroup>
 </Project>
