@@ -139,7 +139,8 @@ fn screen_actions(obs: &Observation, rm: &RunManager) -> Result<BTreeMap<Action,
                     .ok_or_else(|| rebuild("Card instance missing after graft"))?;
                 // The game reports GetAmountToSpend. Upstream's effective
                 // cost is zero for X; its play path spends the current energy.
-                let game_cost = if native && engine.is_x_cost() {
+                let costs_x = super::native_current::game_costs_x(engine);
+                let game_cost = if native && costs_x {
                     cs.player.energy.max(0)
                 } else {
                     effective_card_cost(cs, uid)
@@ -147,8 +148,8 @@ fn screen_actions(obs: &Observation, rm: &RunManager) -> Result<BTreeMap<Action,
                 if engine.card_id.to_python_name() != instinct_screens::registry_id(&card["id"])
                     || engine.upgraded != (card["upgrade_level"] == 1)
                     || (native
-                        && (engine.is_x_cost() || !card["costs_x"].is_null())
-                        && card["costs_x"].as_bool() != Some(engine.is_x_cost()))
+                        && (costs_x || !card["costs_x"].is_null())
+                        && card["costs_x"].as_bool() != Some(costs_x))
                     || card["effective_cost"].as_i64() != Some(i64::from(game_cost))
                 {
                     return Err(coverage(&format!(
@@ -160,7 +161,7 @@ fn screen_actions(obs: &Observation, rm: &RunManager) -> Result<BTreeMap<Action,
                         engine.card_id.to_python_name(),
                         engine.upgrade_level(),
                         game_cost,
-                        engine.is_x_cost()
+                        costs_x
                     )));
                 }
                 if boolean(card, "playable")? {

@@ -3,13 +3,17 @@ use std::{collections::BTreeSet, sync::OnceLock};
 
 use serde_json::{Map, Value, json};
 use sts2_advisor::{
-    board, combat_mirror, instinct_combat,
+    board,
+    board_targets::BoardTargets,
+    combat_mirror, instinct_combat,
     instinct_screens::{self, norm_id},
 };
 use sts2_core::{
-    CharacterId, CombatState, MonsterKind, RelicKind, cards::EnchantmentId, run_manager::RunManager,
+    Card, CharacterId, CombatState, MonsterKind, RelicKind, cards::EnchantmentId, creature_by_id,
+    run_manager::RunManager,
 };
 use sts2_e2e::snapshot::{engine_counter, engine_counter_unshown};
+use sts2_wire::graft;
 
 use super::{
     engine,
@@ -23,6 +27,12 @@ pub(super) const PROFILE: &str = "native-current-v1";
 pub(super) const CAPABILITY: &str = "spiremind_native_current";
 pub(super) const ENERGY_SPENT: &str = "energy_spent_this_turn";
 pub(super) const FINISHED_PLAYS: &str = "finished_card_plays_this_combat";
+
+pub(super) fn game_costs_x(card: &Card) -> bool {
+    // At this pin is_x_cost uses -1 for cards outside Curse/Status.
+    // Quest cards also use -1 but their EnergyCost.CostsX is false.
+    card.is_x_cost() && !card.is_quest()
+}
 
 pub(super) fn observes_card(board: &Value, id: &str) -> bool {
     [
@@ -395,12 +405,7 @@ fn verify_board(b: &Value) -> Result<()> {
         }
         string(enemy, "id")?;
         string(enemy, "name")?;
-        if observation::monster_kind(enemy) == Some(sts2_core::MonsterKind::ThievingHopper) {
-            return Err(fail(
-                "native_current_card_provenance",
-                "The producer does not identify the thief's card provenance",
-            ));
-        }
+        stolen_cards(enemy)?;
         alive |= boolean(enemy, "is_alive")?;
         boolean(enemy, "is_hittable")?;
         let max_hp = number(enemy, "max_hp", 100_000)?;
@@ -427,6 +432,75 @@ fn verify_board(b: &Value) -> Result<()> {
             "native_current_unsettled",
             "No living enemy on the current frame",
         ));
+    }
+    Ok(())
+}
+
+fn invalid_swipe() -> Failure {
+    fail(
+        "native_current_card_provenance",
+        "The producer does not identify the thief's card provenance",
+    )
+}
+
+fn stolen_cards(enemy: &Value) -> Result<&[Value]> {
+    if observation::monster_kind(enemy) != Some(MonsterKind::ThievingHopper) {
+        return Ok(&[]);
+    }
+    let cards = list(enemy, "stolen_cards", 1).map_err(|_| invalid_swipe())?;
+    let powers = list(enemy, "powers", 64)?;
+    let mut swipes = powers.iter().filter(|p| norm_id(&p["id"]) == "SWIPE");
+    if swipes.clone().count() != cards.len() || !swipes.all(|p| p["amount"] == 1) {
+        return Err(invalid_swipe());
+    }
+    for row in cards {
+        let deck = &row["deck_version"];
+        let id = string(row, "id").map_err(|_| invalid_swipe())?;
+        let deck_id = string(deck, "id").map_err(|_| invalid_swipe())?;
+        let upgraded = boolean(deck, "upgraded").map_err(|_| invalid_swipe())?;
+        let level = number(deck, "upgrade_level", 1).map_err(|_| invalid_swipe())?;
+        if id != deck_id
+            || boolean(row, "upgraded").is_err()
+            || upgraded != (level > 0)
+            || (!deck["enchantment"].is_null()
+                && number(deck, "enchantment_amount", i32::MAX as u64).is_err())
+        {
+            return Err(invalid_swipe());
+        }
+    }
+    Ok(cards)
+}
+
+fn restore_swipes(board: &Value, rm: &mut RunManager) -> Result<()> {
+    let fight = rm.combat.as_mut().expect("entered native combat");
+    let targets = BoardTargets::of(fight);
+    for (index, enemy) in list(board, "enemies", 32)?.iter().enumerate() {
+        for row in stolen_cards(enemy)? {
+            let thief = targets
+                .to_engine(index as i64)
+                .and_then(|slot| fight.enemy_uids.get(slot as usize).copied())
+                .filter(|uid| {
+                    creature_by_id(&fight.creatures, uid.0)
+                        .is_some_and(|c| c.species == Some(MonsterKind::ThievingHopper))
+                })
+                .ok_or_else(invalid_swipe)?;
+            let card = graft::card_spec(&row["deck_version"])
+                .and_then(|spec| graft::build_card(&spec, rm.game_version))
+                .map_err(|_| invalid_swipe())?;
+            let deck = &mut rm.run_state.master_deck;
+            // The producer's deck already excludes this card. Append its exact
+            // DeckVersion and link the steal so upstream masks this entry.
+            // A combat-only upgrade or a matching duplicate in the deck is
+            // never used to guess the permanent card's identity.
+            let deck_index = deck.len();
+            deck.push(card);
+            fight.record_swipe_steal(thief, card.card_id, row["upgraded"] == true);
+            fight
+                .swipe_stolen
+                .last_mut()
+                .expect("recorded steal")
+                .deck_index = Some(deck_index);
+        }
     }
     Ok(())
 }
@@ -693,5 +767,6 @@ pub(super) fn reconstruct(board: &Value, rm: &mut RunManager) -> Result<()> {
     ) {
         return Err(fail("native_current_encounter", reason));
     }
+    restore_swipes(board, rm)?;
     engine::check_telegraphs(board, rm, false)
 }

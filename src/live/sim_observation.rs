@@ -20,7 +20,7 @@ fn projection(message: &str) -> Failure {
     Failure::new("sim_projection", message)
 }
 
-fn card_model(c: &Card) -> Value {
+pub(super) fn card_model(c: &Card) -> Value {
     let id = c.card_id.to_python_name();
     let mut result = json!({"id":id,"name":id,"upgrade_level":c.upgrade_level()});
     if let Some((enchantment, amount)) = run_wire::card_enchantment(&c.enchantments) {

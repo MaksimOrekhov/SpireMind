@@ -63,3 +63,37 @@
                  SimCombatHandler.BuildCombatState(player, nativeCurrent: true, stamp: false) is not { } state)
                  return null;
              state["type"] = "advice_request";
+--- a/spire-mentor-mod/SimStateExtractor.cs
++++ b/spire-mentor-mod/SimStateExtractor.cs
+@@ -1531,6 +1531,30 @@
+         }
+         data["powers"] = powers;
+-
++
++        // The game removes DeckVersion from the run deck as soon as Swipe acts.
++        // Report both versions of the card already held by this creature.
++        if (nativeCurrent && data["id"] is "THIEVING_HOPPER")
++        {
++            data["stolen_cards"] = creature.Powers
++                .OfType<MegaCrit.Sts2.Core.Models.Powers.SwipePower>()
++                .Select(swipe => new Dictionary<string, object?>
++                {
++                    ["id"] = swipe.StolenCard?.Id.Entry,
++                    ["upgraded"] = swipe.StolenCard?.IsUpgraded,
++                    ["deck_version"] = swipe.StolenCard?.DeckVersion is CardModel deck
++                        && swipe.StolenCard.Owner is Player owner
++                        && !owner.Deck.Cards.Any(card => ReferenceEquals(card, deck))
++                        ? new Dictionary<string, object?>
++                        {
++                            ["id"] = deck.Id.Entry,
++                            ["upgrade_level"] = deck.CurrentUpgradeLevel,
++                            ["upgraded"] = deck.IsUpgraded,
++                            ["enchantment"] = deck.Enchantment?.Id.Entry,
++                            ["enchantment_amount"] = deck.Enchantment?.Amount,
++                        } : null,
++                }).ToList();
++        }
++
+         if (includeIntents && creature.IsMonster && creature.Monster != null)
+         {
+             var intents = new List<Dictionary<string, object?>>();

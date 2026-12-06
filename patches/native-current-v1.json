@@ -57,7 +57,13 @@
     "id": "s", "combat_id": "i", "name": "s", "is_alive": "b", "is_hittable": "b",
     "hp": "i", "max_hp": "i", "block": "i", "powers": ["power"], "intents": ["intent"],
     "current_move": "s", "move_history": ["s"], "completed_move_flags": "move_flags",
-    "fabricator_last_spawned": "s", "curse_of_knowledge_counter": "i"
+    "fabricator_last_spawned": "s", "curse_of_knowledge_counter": "i",
+    "stolen_cards": ["stolen_card"]
+  },
+  "stolen_card": { "id": "s", "upgraded": "b", "deck_version": "deck_card" },
+  "deck_card": {
+    "id": "s", "upgrade_level": "i", "upgraded": "b",
+    "enchantment": "s", "enchantment_amount": "i"
   },
   "move_flags": { "performed_first_move": "b", "performed": "b" },
   "intent": { "kind": "s", "intent_type": "s", "damage": "i", "hits": "i", "total_damage": "i" },

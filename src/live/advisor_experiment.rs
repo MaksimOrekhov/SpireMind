@@ -208,6 +208,47 @@ fn stock_board(
     Ok(frame)
 }
 
+fn project_swipes(frame: &mut Value, rm: &RunManager, cs: &CombatState) -> Result<()> {
+    for enemy in frame["enemies"].as_array_mut().into_iter().flatten() {
+        if super::observation::monster_kind(enemy) != Some(sts2_core::MonsterKind::ThievingHopper) {
+            continue;
+        }
+        let holds = cs.swipe_stolen.iter().filter(|s| {
+            !s.reclaimed && Some(u64::from(s.thief.get())) == enemy["combat_id"].as_u64()
+        });
+        enemy["stolen_cards"] = Value::Array(
+            holds
+                .map(|stolen| {
+                    let deck = stolen
+                        .deck_index
+                        .and_then(|i| rm.run_state.master_deck.get(i))
+                        .filter(|card| card.card_id == stolen.card_id)
+                        .ok_or_else(|| failure("stock_projection", "Missing stolen DeckVersion"))?;
+                    let mut version = super::sim_observation::card_model(deck);
+                    version["upgraded"] = json!(deck.upgraded);
+                    Ok(json!({
+                        "id":stolen.card_id.to_python_name(),
+                        "upgraded":stolen.upgraded,
+                        "deck_version":version
+                    }))
+                })
+                .collect::<Result<_>>()?,
+        );
+    }
+    if !cs.swipe_stolen.is_empty() {
+        let deck = &rm.run_state.master_deck;
+        let missing = cs.unreclaimed_stolen_deck_indices(deck);
+        frame["run_state"]["master_deck"] = json!(
+            deck.iter()
+                .enumerate()
+                .filter(|(index, _)| !missing.contains(index))
+                .map(|(_, card)| super::sim_observation::card_model(card))
+                .collect::<Vec<_>>()
+        );
+    }
+    Ok(())
+}
+
 pub(super) fn allchar_frame(rm: &RunManager, cs: &CombatState) -> Result<Value> {
     use sts2_core::CharacterId;
     let actions = emit::legal_actions(cs);
@@ -223,6 +264,7 @@ pub(super) fn allchar_frame(rm: &RunManager, cs: &CombatState) -> Result<Value> 
     for enemy in frame["enemies"].as_array_mut().into_iter().flatten() {
         enemy["current_move"] = enemy["next_move_id"].take();
     }
+    project_swipes(&mut frame, rm, cs)?;
     let wire = emit::combat_state_to_value(cs).map_err(|e| failure("stock_projection", e))?;
     // The pinned simulator emitter falls back to Amount for this power.
     // The actual producer publishes DisplayAmount, the remaining budget.
@@ -302,11 +344,12 @@ pub(super) fn allchar_frame(rm: &RunManager, cs: &CombatState) -> Result<Value> 
         {
             let c = card_by_uid(&cs.cards, uid)
                 .ok_or_else(|| failure("stock_projection", "Missing card"))?;
+            let costs_x = super::native_current::game_costs_x(c);
             if hand {
                 card["instance_id"] = json!(u64::from(uid.get()) + 1);
-                card["costs_x"] = json!(c.is_x_cost());
+                card["costs_x"] = json!(costs_x);
             }
-            if c.is_x_cost() {
+            if costs_x {
                 card["effective_cost"] = json!(cs.player.energy.max(0));
             }
             if w["base_star_cost"].as_i64().is_some_and(|cost| cost > 0) {
@@ -765,7 +808,8 @@ impl Experiment {
                 for enemy in producer["enemies"].as_array_mut().into_iter().flatten() {
                     enemy["current_move"] = enemy["next_move_id"].take();
                 }
-                let result = super::native_current::sanitize(&producer)
+                let result = project_swipes(&mut producer, rm, cs)
+                    .and_then(|()| super::native_current::sanitize(&producer))
                     .and_then(|obs| super::engine::advise(net, &obs))
                     .map(|event| {
                         if event["status"] == "forced" {

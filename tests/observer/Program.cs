@@ -91,6 +91,21 @@ Check(allchar["hand"]![0]!["persistent_star_cost"]!.GetValue<int>() == 2, "persi
 Check(allchar["orbs"]![0]!["id"]!.GetValue<string>() == "FROST_ORB" && allchar["orb_capacity"]!.GetValue<int>() == 3, "ordered orb belt");
 Check(allchar["pets"]![0]!["max_hp"]!.GetValue<int>() == 5, "Osty current state");
 Check(allchar["draw_pile"]!["cards"]![0]!["sly"]!.GetValue<bool>() && !allchar.ToJsonString().Contains("future_result"), "Sly without future draw metadata");
+var swipeFrame = JsonSerializer.Deserialize<Dictionary<string, object>>("""
+    {"enemies":[{"id":"THIEVING_HOPPER","stolen_cards":[{
+      "id":"STRIKE_SILENT","upgraded":true,"future_target":2,
+      "deck_version":{"id":"STRIKE_SILENT","upgrade_level":0,"upgraded":false,
+                      "enchantment":"SHARP","enchantment_amount":2,"rng":173,"draw_index":3}}]}]}
+    """)!;
+var swipe = SpireMindCurrent.Combat(swipeFrame);
+var stolen = swipe["enemies"]![0]!["stolen_cards"]![0]!;
+Check(stolen["upgraded"]!.GetValue<bool>() && !stolen["deck_version"]!["upgraded"]!.GetValue<bool>()
+    && stolen["deck_version"]!["enchantment_amount"]!.GetValue<int>() == 2, "held copy and its permanent deck version are distinct");
+Check(stolen["future_target"] is null && stolen["deck_version"]!["rng"] is null
+    && stolen["deck_version"]!["draw_index"] is null, "stolen card projection excludes nested hidden fields");
+string swipeKey = SpireMindCurrent.Key(swipe);
+swipe["enemies"]![0]!["stolen_cards"]!.AsArray().Clear();
+Check(SpireMindCurrent.Key(swipe) != swipeKey, "a change in held cards retires the recommendation");
 foreach (string forbidden in new[] { "hidden", "rng", "uid", "stable_idx", "pinned_top", "future_result", "forced_next", "forecast" })
     Check(!admitted.Contains(forbidden), $"native frame excludes {forbidden}");
 string key = SpireMindCurrent.Key(frameA);

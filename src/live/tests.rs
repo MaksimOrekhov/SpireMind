@@ -322,6 +322,45 @@ fn native_current_checks_x_energy_spent_against_the_original_play() {
     }
 }
 
+fn quest_hand_card(id: &str) -> Value {
+    json!({
+        "id":id,"name":id,"type":"Quest","target_type":"Self","base_cost":-1,
+        "cost":0,"effective_cost":0,"costs_x":false,"instance_id":109,"upgrade_level":0,
+        "playable":false,"unplayable_reason":"HasUnplayableKeyword","valid_target_indices":[]
+    })
+}
+
+#[test]
+fn native_current_quest_cost_is_not_x_and_card_cannot_be_played() {
+    let _scope = sts2_e2e::build::Scope::enter(model::BUILD);
+    for id in ["LANTERN_KEY", "BYRDONIS_EGG", "SPOILS_MAP", "DOWSING"] {
+        let mut raw = native_board();
+        raw["hand"]
+            .as_array_mut()
+            .unwrap()
+            .push(quest_hand_card(id));
+        let obs = native_current::sanitize(&raw).unwrap();
+        let rm = engine::reconstruct(&obs).unwrap();
+        let (_, actions) = engine::checked_actions(&obs, &rm).unwrap();
+        assert_eq!(actions.len(), 5);
+        assert!(actions.iter().all(|a| a["action"]["card"]["id"] != id));
+        for (field, wrong) in [
+            ("costs_x", json!(true)),
+            ("playable", json!(true)),
+            ("effective_cost", json!(3)),
+        ] {
+            let mut contradicted = raw.clone();
+            contradicted["hand"][2][field] = wrong;
+            let obs = native_current::sanitize(&contradicted).unwrap();
+            let rm = engine::reconstruct(&obs).unwrap();
+            assert_eq!(
+                engine::checked_actions(&obs, &rm).unwrap_err().code,
+                "action_coverage"
+            );
+        }
+    }
+}
+
 #[test]
 fn native_current_checks_known_zero_multiattack_and_rejects_missing_damage() {
     let _scope = sts2_e2e::build::Scope::enter(model::BUILD);
@@ -489,6 +528,14 @@ fn native_current_model_smoke_actions_tokens_and_logits_ignore_each_future_sourc
     let mut raw = native_board();
     raw["enemies"][0]["completed_move_flags"] = json!({"performed":false});
     raw["hand"][0]["combat_vars"] = json!({});
+    raw["hand"]
+        .as_array_mut()
+        .unwrap()
+        .push(quest_hand_card("LANTERN_KEY"));
+    raw["run_state"]["master_deck"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"LANTERN_KEY","upgrade_level":0}));
     let infer = |board: &Value| {
         let roundtrip = serde_json::from_str(&board.to_string()).unwrap();
         let obs = native_current::sanitize(&roundtrip).unwrap();
@@ -532,6 +579,157 @@ fn native_current_model_smoke_actions_tokens_and_logits_ignore_each_future_sourc
         engine::advise(&net, &obs).unwrap_err().code,
         "action_coverage"
     );
+}
+
+fn hopper_run() -> sts2_core::run_manager::RunManager {
+    use sts2_content::{monster_dispatch::MonsterSpawnArgs, run_bridge::enter_combat_from_roster};
+    use sts2_core::{CharacterId, MonsterKind, map::MapPointType, runstate::RoomType};
+    use sts2_e2e::env::new_run_for;
+    let mut run = new_run_for(754_255_493, CharacterId::Silent, 2);
+    run.debug_park_at_act_entrance(2, 16).unwrap();
+    let map = run.run_state.current_act_map.as_ref().unwrap();
+    let coord = map
+        .children_idx_of(map.start.unwrap())
+        .iter()
+        .map(|&i| map.point(i))
+        .find(|node| node.point_type == MapPointType::Monster)
+        .unwrap()
+        .coord;
+    run.debug_place_on_map(2, coord, vec![coord], 1, 17)
+        .unwrap();
+    let mut deck = run.run_state.master_deck.clone();
+    deck.extend_from_slice(&run.run_state.master_deck);
+    run.debug_set_master_deck(deck);
+    let fight = enter_combat_from_roster(
+        &run.run_state,
+        &[(MonsterKind::ThievingHopper, MonsterSpawnArgs::None, 48)],
+        RoomType::Monster,
+    );
+    sts2_wire::graft::set_combat_encounter(&mut run, "THIEVING_HOPPER_WEAK").unwrap();
+    run.debug_enter_combat(fight, RoomType::Monster);
+    run
+}
+
+fn hopper_frame(run: &sts2_core::run_manager::RunManager) -> Value {
+    super::advisor_experiment::allchar_frame(run, run.combat.as_ref().unwrap()).unwrap()
+}
+
+fn let_hopper_steal(run: &mut sts2_core::run_manager::RunManager) {
+    use sts2_core::{CardUid, card_effects::upgrade_card_uid, combat_loop::end_turn_dispatch};
+    let fight = run.combat.as_mut().unwrap();
+    // Upgrade combat copies only, so pairing by the held card's upgrade
+    // would select the wrong persistent card or miss it altogether.
+    for uid in 1..=fight.cards.len() as u32 {
+        upgrade_card_uid(fight, CardUid::new(uid).unwrap());
+    }
+    let _ = end_turn_dispatch(fight);
+    assert_eq!(fight.swipe_stolen.len(), 1);
+    let stolen = fight.swipe_stolen[0];
+    assert!(stolen.upgraded);
+    assert!(!run.run_state.master_deck[stolen.deck_index.unwrap()].upgraded);
+}
+
+#[test]
+fn native_current_hopper_requires_witness_and_restores_exact_deck_link() {
+    use sts2_wire::emit::run_manager as deck;
+    let _scope = sts2_e2e::build::Scope::enter(model::BUILD);
+    let mut run = hopper_run();
+    let before = hopper_frame(&run);
+    assert_eq!(before["enemies"][0]["stolen_cards"], json!([]));
+    let shown = native_current::sanitize(&before).unwrap();
+    assert!(
+        engine::reconstruct(&shown)
+            .unwrap()
+            .combat
+            .unwrap()
+            .swipe_stolen
+            .is_empty()
+    );
+    let_hopper_steal(&mut run);
+    let actual = hopper_frame(&run);
+    let mut no_witness = actual.clone();
+    no_witness["enemies"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("stolen_cards");
+    let mut no_card = actual.clone();
+    no_card["enemies"][0]["stolen_cards"] = json!([]);
+    let mut wrong_card = actual.clone();
+    wrong_card["enemies"][0]["stolen_cards"][0]["deck_version"]["id"] = json!("NIBBIT");
+    for board in [no_witness, no_card, wrong_card] {
+        assert_eq!(
+            native_current::sanitize(&board).err().unwrap().code,
+            "native_current_card_provenance"
+        );
+    }
+    let shown = native_current::sanitize(&actual).unwrap();
+    let restored = engine::reconstruct(&shown).unwrap();
+    engine::checked_actions(&shown, &restored).unwrap();
+    let held = restored.combat.as_ref().unwrap().swipe_stolen[0];
+    assert!(held.upgraded);
+    assert_eq!(
+        held.deck_index,
+        Some(restored.run_state.master_deck.len() - 1)
+    );
+    assert!(!restored.run_state.master_deck[held.deck_index.unwrap()].upgraded);
+    assert_eq!(
+        deck::master_deck_detailed(&restored),
+        deck::master_deck_detailed(&run)
+    );
+    assert!(
+        restored.run_state.master_deck[..held.deck_index.unwrap()]
+            .iter()
+            .any(|c| c.card_id == held.card_id),
+        "the fixture must leave another copy in the visible deck"
+    );
+}
+
+#[test]
+#[ignore = "requires official Instinct AllChar weights"]
+fn native_current_hopper_model_smoke_matches_simulator_policy() {
+    use super::advisor_experiment::{
+        board_actions, candidate_policy, candidate_run, policy_difference,
+    };
+    let _scope = sts2_e2e::build::Scope::enter(model::BUILD);
+    let pin = model::Checkpoint::AllChar;
+    let net = model::load_checkpoint(pin, &pin.default_weights()).unwrap();
+    let mut run = hopper_run();
+    for phase in 0..5 {
+        if phase == 1 {
+            let_hopper_steal(&mut run);
+        } else if phase > 1 {
+            let _ = sts2_core::combat_loop::end_turn_dispatch(run.combat.as_mut().unwrap());
+        }
+        let frame = hopper_frame(&run);
+        let obs = native_current::sanitize(&frame).unwrap();
+        let imported = engine::reconstruct(&obs).unwrap();
+        let (_, rows) = engine::checked_actions(&obs, &imported).unwrap();
+        assert!(rows.len() > 1);
+        let true_fight = run.combat.as_ref().unwrap();
+        let expected = board_actions(true_fight).unwrap();
+        // The independent reference starts from the original full deck and
+        // the simulator's actual steal indices. Remove the ledger only
+        // during graft entry: upstream otherwise assumes a live pruned deck.
+        let mut reference_frame = obs.board;
+        reference_frame["run_state"]["master_deck"] = json!(
+            run.run_state
+                .master_deck
+                .iter()
+                .map(super::sim_observation::card_model)
+                .collect::<Vec<_>>()
+        );
+        let mut original = true_fight.clone();
+        let ledger = std::mem::take(&mut original.swipe_stolen);
+        let mut reference = candidate_run(&reference_frame, &original).unwrap();
+        reference.combat.as_mut().unwrap().swipe_stolen = ledger;
+        let expected_policy = candidate_policy(&net, reference, &expected).unwrap();
+        let actual_policy = candidate_policy(&net, imported, &expected).unwrap();
+        assert!(
+            actual_policy == expected_policy,
+            "Hopper phase {phase}: {:?}",
+            policy_difference(&expected_policy, &actual_policy)
+        );
+    }
 }
 
 #[test]
