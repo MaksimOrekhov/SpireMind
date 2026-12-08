@@ -6,8 +6,9 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
-use sts2_core::{GameVersion, run_manager::RunManager};
+use sts2_core::{CharacterId, GameVersion, run_manager::RunManager};
 use sts2_e2e::{
     env::Decision,
     net::{E2eNet, PolicyRow},
@@ -36,11 +37,71 @@ pub struct ModelPin {
 }
 
 pub fn pin() -> ModelPin {
-    serde_json::from_str(include_str!("../pins/instinct.json")).expect("checked-in model pin")
+    Checkpoint::Ironclad.pin()
 }
 
 pub fn default_weights() -> PathBuf {
-    Path::new(".local/weights").join(pin().file)
+    Checkpoint::Ironclad.default_weights()
+}
+
+pub fn observed_character(run: &Value) -> Result<CharacterId> {
+    let name = run["character"].as_str().unwrap_or_default();
+    sts2_e2e::env::parse_character_for(name, BUILD)
+        .map_err(|_| Failure::new("unsupported_run", "Unsupported or missing run character"))
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Checkpoint {
+    Ironclad,
+    AllChar,
+}
+
+impl Checkpoint {
+    pub fn for_character(character: CharacterId) -> Self {
+        match character {
+            CharacterId::Ironclad => Self::Ironclad,
+            _ => Self::AllChar,
+        }
+    }
+
+    pub fn pin(self) -> ModelPin {
+        let source = match self {
+            Self::Ironclad => include_str!("../pins/instinct.json"),
+            Self::AllChar => include_str!("../pins/instinct-allchar.json"),
+        };
+        serde_json::from_str(source).expect("checked-in model pin")
+    }
+
+    pub fn default_weights(self) -> PathBuf {
+        Path::new(".local/weights").join(self.pin().file)
+    }
+}
+
+pub struct LiveModels {
+    ironclad: E2eNet,
+    allchar_path: PathBuf,
+    allchar: Option<Result<E2eNet>>,
+}
+
+impl LiveModels {
+    pub fn new(ironclad: E2eNet, allchar_path: Option<PathBuf>) -> Self {
+        Self {
+            ironclad,
+            allchar_path: allchar_path.unwrap_or_else(|| Checkpoint::AllChar.default_weights()),
+            allchar: None,
+        }
+    }
+
+    pub fn selected(&mut self, character: CharacterId) -> Result<&E2eNet> {
+        match Checkpoint::for_character(character) {
+            Checkpoint::Ironclad => Ok(&self.ironclad),
+            Checkpoint::AllChar => self
+                .allchar
+                .get_or_insert_with(|| load_checkpoint(Checkpoint::AllChar, &self.allchar_path))
+                .as_ref()
+                .map_err(|error| Failure::new(error.code, format!("AllChar: {}", error.message))),
+        }
+    }
 }
 
 pub fn check_build(actual: &str) -> Result<()> {
@@ -58,7 +119,11 @@ pub fn check_build(actual: &str) -> Result<()> {
 }
 
 pub fn load(path: &Path) -> Result<E2eNet> {
-    let pin = pin();
+    load_checkpoint(Checkpoint::Ironclad, path)
+}
+
+pub fn load_checkpoint(checkpoint: Checkpoint, path: &Path) -> Result<E2eNet> {
+    let pin = checkpoint.pin();
     let metadata = fs::metadata(path).map_err(|error| {
         if error.kind() == ErrorKind::NotFound {
             Failure::new(
@@ -85,7 +150,13 @@ pub fn load(path: &Path) -> Result<E2eNet> {
     let net = E2eNet::from_bytes(&bytes).map_err(|e| Failure::new("invalid_weights", e))?;
     let header = net.header();
     check_build(header.game_version.as_deref().unwrap_or("missing"))?;
-    if header.format != pin.format || pin.game_version != BUILD.as_str() {
+    if header.format != pin.format
+        || pin.game_version != BUILD.as_str()
+        || header.schema_sha256.as_deref()
+            != Some("7afdc933284d80e400138267d46e51e2625a3ff09671d1028b131300c09f7f79")
+        || header.vocab_sha256.as_deref()
+            != Some("bac088c69d8e149cd9cb7ac81a07d4a3af360d35b7da37f9cc16537705667aaf")
+    {
         return Err(Failure::new(
             "invalid_weights",
             "Model metadata differs from the pin",

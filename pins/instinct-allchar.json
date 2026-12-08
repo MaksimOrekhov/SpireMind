@@ -1,0 +1,10 @@
+{
+  "name": "Instinct AllChar 4.5B EMA 0.999",
+  "release": "weights-2026-11-23",
+  "file": "allchar_e2e_d4500_ema0999.e2ew",
+  "sha256": "4e440d0a719524e281463ffbaec4a3e4786791805539a5b4f1a322cefe088d94",
+  "bytes": 21205011,
+  "format": "e2ew/1",
+  "game_version": "v0.111.0",
+  "license": "MIT"
+}

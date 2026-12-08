@@ -1,4 +1,5 @@
 mod advisor_experiment;
+pub(crate) mod allchar;
 pub(crate) mod compatibility;
 mod diagnostics;
 mod engine;
@@ -25,7 +26,6 @@ use std::{
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use sts2_e2e::net::E2eNet;
 
 use crate::{Failure, Result, model};
 
@@ -114,11 +114,12 @@ impl Terminal {
             if let Some(p) = event.get("position") {
                 let _ = writeln!(
                     out,
-                    "State {} / session {} | {} | {} | Ironclad A{}",
+                    "State {} / session {} | {} | {} | {} A{}",
                     p["state_id"],
                     p["session"],
                     event["context"].as_str().unwrap_or(""),
                     event["game_version"].as_str().unwrap_or(""),
+                    event["character"].as_str().unwrap_or("?"),
                     event["ascension"]
                 );
             }
@@ -207,7 +208,9 @@ fn decorate(mut event: Value, obs: &Observation, p: Position, source: &str) -> V
     event["mod_version"] = obs.board["mod_version"].clone();
     event["character"] = obs.board["run_state"]["character"].clone();
     event["ascension"] = obs.board["run_state"]["ascension"].clone();
-    event["model"] = json!(model::pin());
+    if let Ok(character) = model::observed_character(&obs.board["run_state"]) {
+        event["model"] = json!(model::Checkpoint::for_character(character).pin());
+    }
     event["upstream_revision"] = json!(model::REVISION);
     event["observation"] = json!(if obs.board.get("native_current").is_some() {
         native_current::PROFILE
@@ -252,7 +255,7 @@ struct CachedAdvice {
 }
 
 impl Live {
-    fn worker(&self, net: E2eNet, capture: Option<PathBuf>) {
+    fn worker(&self, mut models: model::LiveModels, capture: Option<PathBuf>) {
         loop {
             let job = {
                 let state = self.latest.lock().unwrap();
@@ -273,7 +276,7 @@ impl Live {
             let (value, reused) = match cached {
                 Some(advice) => (advice, true),
                 None => (
-                    engine::advise(&net, &job.observation).unwrap_or_else(blocked),
+                    advise(&mut models, &job.observation).unwrap_or_else(blocked),
                     false,
                 ),
             };
@@ -576,7 +579,7 @@ pub struct LiveProducer<'a> {
 }
 
 pub fn run(
-    net: E2eNet,
+    models: model::LiveModels,
     port: u16,
     ttl_ms: u64,
     json_output: bool,
@@ -612,7 +615,7 @@ pub fn run(
     let worker = Arc::clone(&live);
     thread::Builder::new()
         .name("instinct-live".into())
-        .spawn(move || worker.worker(net, capture))
+        .spawn(move || worker.worker(models, capture))
         .map_err(|_| Failure::new("worker", "Cannot start inference worker"))?;
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
     live.terminal.emit(&json!({"schema_version":1,"status":"waiting","reason":format!("Waiting for Spire Mentor on {address}")}));
@@ -709,7 +712,12 @@ fn sanitize_capture(raw: &Value) -> Result<Observation> {
     }
 }
 
-pub fn replay(net: &E2eNet, files: &[PathBuf]) -> Result<(Value, bool)> {
+fn advise(models: &mut model::LiveModels, obs: &Observation) -> Result<Value> {
+    let character = model::observed_character(&obs.board["run_state"])?;
+    engine::advise(models.selected(character)?, obs)
+}
+
+pub fn replay(mut models: model::LiveModels, files: &[PathBuf]) -> Result<(Value, bool)> {
     let mut ok = true;
     let mut times = Vec::new();
     let mut results = Vec::new();
@@ -723,7 +731,7 @@ pub fn replay(net: &E2eNet, files: &[PathBuf]) -> Result<(Value, bool)> {
             request_id: 0,
         };
         let mut value = decorate(
-            engine::advise(net, &obs).unwrap_or_else(|e| {
+            advise(&mut models, &obs).unwrap_or_else(|e| {
                 ok = false;
                 blocked(e)
             }),

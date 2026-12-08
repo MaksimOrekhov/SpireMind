@@ -27,7 +27,7 @@ diff --git a/spire-mentor-mod/SimAdvisor.cs b/spire-mentor-mod/SimAdvisor.cs
 +                json = SpireMindCurrentSchema.Enabled ? SpireMindCurrent.Screen(payload) : JsonSerializer.Serialize(payload);
 @@ -3192 +3203 @@
 -        new() { ["coach"] = 2, ["spiremind_lease"] = 1, ["spiremind_power_visibility"] = 1, ["spiremind_card_status"] = 1, ["spiremind_potion_targets"] = 1, ["spiremind_relic_witness"] = 1, ["spiremind_power_tooltip"] = 1 };
-+        new() { ["coach"] = 2, ["spiremind_lease"] = 1, ["spiremind_power_visibility"] = 1, ["spiremind_card_status"] = 1, ["spiremind_potion_targets"] = 1, ["spiremind_relic_witness"] = 1, ["spiremind_power_tooltip"] = 1, ["spiremind_native_current"] = SpireMindCurrentSchema.Enabled ? SpireMindCurrent.Version : 0 };
++        new() { ["coach"] = 2, ["spiremind_lease"] = 1, ["spiremind_power_visibility"] = 1, ["spiremind_card_status"] = 1, ["spiremind_potion_targets"] = 1, ["spiremind_relic_witness"] = 1, ["spiremind_power_tooltip"] = 1, ["spiremind_allchar"] = SpireMindCurrentSchema.Enabled ? 1 : 0, ["spiremind_native_current"] = SpireMindCurrentSchema.Enabled ? SpireMindCurrent.Version : 0 };
 @@ -3242 +3253 @@
 -                key = "combat_action";
 +                key = SpireMindCurrentSchema.Enabled ? CurrentCombatObserverKey() : "combat_action";
@@ -60,6 +60,35 @@ diff --git a/spire-mentor-mod/SimCombatHandler.cs b/spire-mentor-mod/SimCombatHa
 @@ -813 +813 @@
 -    internal static Dictionary<string, object>? BuildCombatState(Player player)
 +    internal static Dictionary<string, object>? BuildCombatState(Player player, bool nativeCurrent = false, bool stamp = true)
+@@ -868,2 +868,28 @@
++            if (nativeCurrent && combatState != null && pcs != null)
++            {
++                bool needsEnergy = false;
++                bool needsPlays = false;
++                foreach (var pile in new[] { PileType.Hand.GetPile(player), pcs.DrawPile, pcs.DiscardPile, pcs.ExhaustPile })
++                {
++                    if (pile == null) continue;
++                    foreach (var card in pile.Cards)
++                    {
++                        needsEnergy |= card.Id.Entry == "HELIX_DRILL";
++                        needsPlays |= card.Id.Entry == "GOLD_AXE";
++                    }
++                }
++                var history = CombatManager.Instance.History;
++                if (needsEnergy)
++                {
++                    // The pinned card counts energy spent on the current turn.
++                    playerInfo["energy_spent_this_turn"] = history.Entries
++                        .OfType<MegaCrit.Sts2.Core.Combat.History.Entries.EnergySpentEntry>()
++                        .Where(entry => entry.HappenedThisTurn(combatState)).Sum(entry => entry.Amount);
++                }
++                if (needsPlays)
++                    playerInfo["finished_card_plays_this_combat"] = history.CardPlaysFinished.Count(
++                        entry => ReferenceEquals(entry.CardPlay.Card.Owner, player));
++            }
++
+             List<Dictionary<string, object?>> hand = combatState != null && pcs != null
+                 ? PileType.Hand.GetPile(player).Cards
 @@ -871 +871,7 @@
 -                    .Select(c => SimStateExtractor.SerializeCard(c, includeLegality: true))
 +                    .Select(c =>
@@ -133,6 +162,22 @@ diff --git a/spire-mentor-mod/SimStateExtractor.cs b/spire-mentor-mod/SimStateEx
 +                        && potion.Owner.CanUseOrRemovePotions
 +                        && (targetType != TargetType.AnyEnemy || validTargets?.Count > 0)
 +                    : potion.Usage != PotionUsage.Automatic,
+@@ -1145,5 +1157,12 @@
+             var vars = power.DynamicVars?.Values;
+-            if (vars == null) return null;
+             var d = new Dictionary<string, object?>();
+-            foreach (var dv in vars)
+-                d[dv.Name] = (int)dv.BaseValue;
++            if (vars != null)
++                foreach (var dv in vars)
++                    d[dv.Name] = (int)dv.BaseValue;
++            // This is the current power instance's completed-play tally.
++            const System.Reflection.BindingFlags InstanceFields = System.Reflection.BindingFlags.Instance
++                | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic;
++            if (power.GetType().Name == "VoidFormPower"
++                && typeof(PowerModel).GetField("_internalData", InstanceFields)?.GetValue(power) is object voidData
++                && voidData.GetType().GetField("cardsPlayedThisTurn", InstanceFields)?.GetValue(voidData) is int played)
++                d["VoidFormCardsPlayedThisTurn"] = played;
 @@ -1278 +1286 @@
 -    private static void AppendMonsterHiddenState(Dictionary<string, object?> d, MonsterModel? m)
 +    private static void AppendMonsterHiddenState(Dictionary<string, object?> d, MonsterModel? m, bool nativeCurrent)
@@ -159,3 +204,15 @@ diff --git a/spire-mentor-mod/SimStateExtractor.cs b/spire-mentor-mod/SimStateEx
 @@ -1544 +1551 @@
 -            AppendMonsterHiddenState(data, creature.Monster);
 +            AppendMonsterHiddenState(data, creature.Monster, nativeCurrent);
+@@ -1675 +1682,11 @@
++            // The second boss is a separate map point, outside the normal grid.
++            // Export its visible position. Encounter identity remains optional.
++            if (map.SecondBossMapPoint is MapPoint secondBoss)
++            {
++                data["second_boss"] = new Dictionary<string, object?>
++                {
++                    ["col"] = secondBoss.coord.col,
++                    ["row"] = secondBoss.coord.row,
++                };
++            }
+             data["visited"] = runState.VisitedMapCoords
