@@ -6,6 +6,7 @@ using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Entities.Creatures;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Helpers;
+using MegaCrit.Sts2.Core.Nodes.Rooms;
 using MegaCrit.Sts2.Core.Nodes.Screens.Map;
 using MegaCrit.Sts2.Core.Runs;
 using System.Globalization;
@@ -211,6 +212,12 @@ internal sealed partial class SimAdvisor
         "card_reward" => !SimRoomNodes.MapOpen() && _hudLease?.Screen is CanvasItem reward &&
             GodotObject.IsInstanceValid(reward) && reward.IsVisibleInTree() &&
             SimScreenAdvice.SpireMindRewardIsTop(reward),
+        "shop" => !SimRoomNodes.MapOpen() && !SimRoomNodes.OverlayUp() &&
+            _hudLease?.Screen is NMerchantRoom room && GodotObject.IsInstanceValid(room) &&
+            room.IsVisibleInTree() && room.Inventory.IsOpen,
+        "shop_removal" => !SimRoomNodes.MapOpen() && _hudLease?.Screen is CanvasItem removal &&
+            GodotObject.IsInstanceValid(removal) && removal.IsVisibleInTree() &&
+            SimScreenAdvice.SpireMindRewardIsTop(removal),
         _ => false,
     };
 }
@@ -395,6 +402,49 @@ internal sealed partial class SimHud
                     return false;
                 label = SpireMindText("Map node", "Узел карты") + $" ({item.Col}, {item.Row})";
                 return true;
+            case "shop_leave" when screen?.AdviceFor == "shop":
+                key = 0;
+                if (!VisibleSpireMindOption(screen, key))
+                    return false;
+                label = SpireMindText("Finish shopping", "Закончить покупки");
+                kind = MarkKind.ScreenOption;
+                break;
+            case "shop_offer" when screen?.AdviceFor == "shop" && item.OfferIndex is int stockIndex:
+                var stock = SpireMindOptions(screen, "shop_slots").FirstOrDefault(row =>
+                    Equals(row["index"], stockIndex) && Equals(row["kind"], item.ShopKind) &&
+                    Equals(row["instance_id"], item.InstanceId) && Equals(row["price"], item.Price) &&
+                    row["enabled"] is true);
+                if (stock == null || !VisibleSpireMindOption(screen, stockIndex))
+                    return false;
+                if (item.ShopKind == "remove_card")
+                {
+                    var removal = SpireMindOptions(screen, "removal_cards").FirstOrDefault(row =>
+                        Equals(row["instance_id"], item.DeckInstanceId));
+                    if (removal == null)
+                        return false;
+                    label = SpireMindText("Remove ", "Удалить ") + removal["name"];
+                }
+                else
+                {
+                    if (!Equals(stock["id"], item.ItemId))
+                        return false;
+                    label = SpireMindText("Buy ", "Купить ") + stock["name"];
+                }
+                label += $" · {item.Price} " + SpireMindText("gold", "золота");
+                key = stockIndex;
+                kind = MarkKind.ScreenOption;
+                break;
+            case "shop_remove_pick" when screen?.AdviceFor == "shop_removal" && item.OfferIndex is int pick:
+                var cardRow = SpireMindOptions(screen, "removal_cards").FirstOrDefault(row =>
+                    Equals(row["index"], pick) && Equals(row["id"], item.CardId) &&
+                    Equals(row["instance_id"], item.InstanceId));
+                if (cardRow == null || !VisibleSpireMindOption(screen, pick) ||
+                    !Equals(screen.State.GetValueOrDefault("removal_price"), item.Price))
+                    return false;
+                label = SpireMindText("Remove ", "Удалить ") + cardRow["name"];
+                key = pick;
+                kind = MarkKind.ScreenOption;
+                break;
             default:
                 return false;
         }
@@ -403,6 +453,10 @@ internal sealed partial class SimHud
         mark = new Mark(kind, key, MarkTier.Best, 1, item.EnemyIndex, null, label, null, null);
         return true;
     }
+
+    private static bool VisibleSpireMindOption(SimScreenDecision screen, int index) =>
+        index >= 0 && index < screen.OptionNodes.Count && screen.OptionNodes[index] is { } node &&
+        GodotObject.IsInstanceValid(node) && node.IsVisibleInTree();
 
     private static IEnumerable<Dictionary<string, object?>> SpireMindOptions(SimScreenDecision screen, string key) =>
         screen.State.GetValueOrDefault(key) as IEnumerable<Dictionary<string, object?>> ??

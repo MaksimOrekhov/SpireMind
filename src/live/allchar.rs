@@ -383,6 +383,8 @@ impl Cohort {
                 Context::Combat => "combat",
                 Context::CardReward => "card_reward",
                 Context::Map => "map",
+                Context::Shop => "shop",
+                Context::ShopRemoval => "shop_removal",
             })
             .or_default()
             .add(outcome);

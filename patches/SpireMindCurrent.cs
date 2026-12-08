@@ -30,8 +30,22 @@ internal static class SpireMindCurrent
 
     internal static bool IsSettled(int? resolvingCards) => resolvingCards == 0;
 
+    internal static string ShopKey(string context, Dictionary<string, object> state) =>
+        Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            Context = context,
+            Gold = state.GetValueOrDefault("shop_gold"),
+            Slots = state.GetValueOrDefault("shop_slots"),
+            Cards = state.GetValueOrDefault("removal_cards"),
+            CanCancel = state.GetValueOrDefault("can_cancel_removal"),
+            RemovalPrice = state.GetValueOrDefault("removal_price"),
+            Run = state.GetValueOrDefault("shop_witness"),
+        })));
+
     internal static string? ScreenKey(string context, string signature, Dictionary<string, object> state)
     {
+        if (context is "shop" or "shop_removal")
+            return state.ContainsKey("shop_slots") && signature.Length == 64 ? signature : null;
         (string field, string[] keys) = context switch
         {
             "map_select" => ("nodes", MapKeyFields),

@@ -149,6 +149,35 @@ Check(SpireMindCurrent.ScreenKey("map_select", mapSignature, mapWitness) != mapK
 Check(SpireMindCurrent.ScreenKey("map_select", mapSignature, new()) is null,
     "map probe remains fail-closed without visible choices");
 
+var shopSlot = new Dictionary<string, object?>
+{
+    ["index"] = 1, ["kind"] = "buy_card", ["id"] = "BASH", ["price"] = 36,
+    ["instance_id"] = 9L, ["stocked"] = true, ["enabled"] = true,
+};
+var shopState = new Dictionary<string, object>
+{
+    ["shop_slots"] = new[] { shopSlot },
+    ["removal_cards"] = Array.Empty<object>(),
+    ["shop_gold"] = 70,
+};
+string shopKey = SpireMindCurrent.ShopKey("shop", shopState);
+var shopLease = new SpireMindLease(4, "a42", 42, 18, null, shopKey);
+Check(shopLease.Confirm(4, 18, null, SpireMindCurrent.ScreenKey("shop", shopKey, shopState)) != null,
+    "unchanged merchant can renew its lease");
+foreach ((string field, object changed) in new[] {
+    ("price", (object)37), ("stocked", false), ("enabled", false), ("instance_id", 10L), ("id", "ANGER"),
+})
+{
+    object? previous = shopSlot[field];
+    shopSlot[field] = changed;
+    Check(SpireMindCurrent.ShopKey("shop", shopState) != shopKey, $"merchant invalidates on {field}");
+    shopSlot[field] = previous;
+}
+shopState["shop_gold"] = 34;
+Check(SpireMindCurrent.ShopKey("shop", shopState) != shopKey, "merchant invalidates on gold");
+Check(SpireMindCurrent.ScreenKey("shop", shopKey, new()) == null, "closed merchant cannot confirm");
+Check(SpireMindCurrent.ShopKey("shop_removal", shopState) != shopKey, "removal has its own lease");
+
 const string hud = """
     {"action":"spiremind_hud","version":1,"request_id":"a4","state_id":11,"status":"ok",
      "context":"combat","receive_to_result_ms":35,"forward_ms":8,
@@ -172,6 +201,10 @@ foreach ((string context, string item) in new[]
     ("map", """{"display_kind":"move","row":3,"col":2}"""),
     ("card_reward", """{"display_kind":"reward_card","offer_index":1,"card_id":"BASH"}"""),
     ("card_reward", """{"display_kind":"skip"}"""),
+    ("shop", """{"display_kind":"shop_leave"}"""),
+    ("shop", """{"display_kind":"shop_offer","offer_index":1,"instance_id":9,"shop_kind":"buy_card","item_id":"BASH","price":36}"""),
+    ("shop", """{"display_kind":"shop_offer","offer_index":4,"instance_id":12,"shop_kind":"remove_card","deck_instance_id":88,"price":75}"""),
+    ("shop_removal", """{"display_kind":"shop_remove_pick","offer_index":0,"instance_id":88,"card_id":"BASH","price":75}"""),
 })
 {
     var forced = Read($$"""
@@ -191,7 +224,8 @@ Check(SpireMindHudPacket.ReadOnlyVerb(Read("""
     {"action":"advice","capabilities":{"spiremind_lease":1},"advice":{"hand_back":"x","best":{"action":"play"}}}
     """)) == "", "legacy executable advice is rejected");
 foreach (string verb in new[] { "restore", "rewind", "snapshot_restore", "combat_undo", "coach", "play",
-                               "choose", "potion", "end_turn", "autoplay", "autopilot", "autobattle", "restart" })
+                               "choose", "potion", "end_turn", "autoplay", "autopilot", "autobattle", "restart",
+                               "buy_card", "buy_relic", "buy_potion", "remove_card", "leave_shop", "open_inventory" })
     Check(SpireMindHudPacket.ReadOnlyVerb(Read($$"""{"action":"{{verb}}"}""")) == "", $"read-only route blocks {verb}");
 var clear = SpireMindHudPacket.Parse(Read("""
     {"action":"spiremind_hud","version":1,"request_id":"a4","state_id":11,"status":"clear"}

@@ -7,7 +7,8 @@ namespace SpireMentor;
 internal sealed record SpireMindSuggestion(
     string DisplayKind, int? HandIndex, long? InstanceId, string? CardId, int? EnemyIndex,
     long? CombatId, int? OfferIndex, int? Slot, string? PotionId, int? Row, int? Col,
-    double? PolicyProbability)
+    double? PolicyProbability, string? ShopKind = null, string? ItemId = null, int? Price = null,
+    long? DeckInstanceId = null)
 {
     public bool IsValid(string? context, bool forced) =>
         (forced ? PolicyProbability == null : PolicyProbability is >= 0 and <= 1) &&
@@ -20,6 +21,14 @@ internal sealed record SpireMindSuggestion(
             ("combat", "end_turn") or ("card_reward", "skip") => true,
             ("card_reward", "reward_card") => OfferIndex >= 0 && !string.IsNullOrEmpty(CardId),
             ("map", "move") => Row >= 0 && Col >= 0,
+            ("shop", "shop_leave") => true,
+            ("shop", "shop_offer") => OfferIndex > 0 && InstanceId > 0 && Price is >= 0 and <= 100000 &&
+                (ShopKind == "remove_card"
+                    ? DeckInstanceId > 0 && ItemId == null
+                    : ShopKind is "buy_card" or "buy_relic" or "buy_potion" &&
+                      !string.IsNullOrEmpty(ItemId) && DeckInstanceId == null),
+            ("shop_removal", "shop_remove_pick") => OfferIndex >= 0 && InstanceId > 0 &&
+                !string.IsNullOrEmpty(CardId) && Price is >= 0 and <= 100000,
             _ => false,
         };
 }
@@ -75,7 +84,7 @@ internal sealed record SpireMindHudPacket(
                 return null;
             if (packet.Status == "clear")
                 return packet.Suggestions == null ? packet : null;
-            if (packet.Context is not ("combat" or "card_reward" or "map") ||
+            if (packet.Context is not ("combat" or "card_reward" or "map" or "shop" or "shop_removal") ||
                 packet.ReceiveToResultMs is not >= 0 || packet.ForwardMs is < 0 ||
                 packet.Suggestions == null || packet.ReceivedQpc is <= 0)
                 return null;

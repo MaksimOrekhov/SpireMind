@@ -9,6 +9,7 @@ mod observation;
 mod powers;
 mod relics;
 mod session;
+mod shop;
 mod sim_observation;
 #[cfg(test)]
 mod tests;
@@ -193,6 +194,22 @@ fn label(a: &Value) -> String {
             a["col"]
         ),
         Some("end_turn") => "End turn".to_owned(),
+        Some("shop_leave") => "Finish shopping".to_owned(),
+        Some("shop_offer") if a["shop_kind"] == "remove_card" => format!(
+            "Remove {} ({} gold)",
+            a["removal_card"]["name"].as_str().unwrap_or("?"),
+            a["price"]
+        ),
+        Some("shop_offer") => format!(
+            "Buy {} ({} gold)",
+            a["name"].as_str().unwrap_or("?"),
+            a["price"]
+        ),
+        Some("shop_remove_pick") => format!(
+            "Remove {} (offer {})",
+            a["name"].as_str().unwrap_or("?"),
+            a["offer_index"]
+        ),
         Some("skip") => "Skip".to_owned(),
         _ => "Unknown action".to_owned(),
     };

@@ -644,6 +644,8 @@ pub fn context(value: &Value) -> Result<Context> {
         "combat_action" => Ok(Context::Combat),
         "card_reward" => Ok(Context::CardReward),
         "map_select" => Ok(Context::Map),
+        "shop" => Ok(Context::Shop),
+        "shop_removal" => Ok(Context::ShopRemoval),
         _ => Err(Failure::new(
             "unsupported_state",
             "This screen is outside SM-02",
@@ -657,6 +659,16 @@ pub fn sanitize(raw: &Value, context: Context) -> Result<Observation> {
 
 pub(super) fn sanitize_live(raw: &Value, context: Context) -> Result<Observation> {
     confirm_power_capability(raw)?;
+    if matches!(context, Context::Shop | Context::ShopRemoval)
+        && (raw["capabilities"]["spiremind_shop"] != 1
+            || raw["capabilities"][super::native_current::CAPABILITY]
+                != super::native_current::VERSION)
+    {
+        return Err(Failure::new(
+            "shop_producer_required",
+            "Merchant observations require the passive native shop producer",
+        ));
+    }
     if raw["capabilities"]["spiremind_relic_witness"] != 1
         && raw["run_state"]["relics"]
             .as_array()
@@ -719,7 +731,7 @@ fn project(
     }
     let mut b = object(
         raw,
-        "type advice_for state_id request_id game_version mod_version player_count act act_name floor current_room run_state map surface nodes cards can_skip player hand draw_pile discard_pile exhaust_pile play_pile draw_pile_count discard_pile_count exhaust_pile_count enemies potions available_actions round room_type encounter_id allies orbs orb_capacity pets combat turn",
+        "type advice_for state_id request_id game_version mod_version player_count act act_name floor current_room run_state map surface nodes cards can_skip player hand draw_pile discard_pile exhaust_pile play_pile draw_pile_count discard_pile_count exhaust_pile_count enemies potions available_actions round room_type encounter_id allies orbs orb_capacity pets combat turn shop_slots removal_cards shop_gold can_cancel_removal removal_price",
         "seed seedless seedless_seed rng coop_rng combat_log capabilities brain language forecast encounter_queue event_queue",
         "advice_request",
     )?;
@@ -902,6 +914,7 @@ fn project(
         Context::Map => {
             b["nodes"] = map_list(list(&b, "nodes", 16)?, |n| node(n, false))?;
         }
+        Context::Shop | Context::ShopRemoval => super::shop::project(&mut b, context)?,
     }
     // The fields above allow the pinned shared envelope. Remove fields from
     // other contexts even when an input redundantly includes them.
@@ -912,6 +925,9 @@ fn project(
         }
         Context::CardReward => "cards can_skip",
         Context::Map => "nodes",
+        Context::Shop | Context::ShopRemoval => {
+            "shop_slots removal_cards shop_gold can_cancel_removal removal_price"
+        }
     };
     b.as_object_mut().unwrap().retain(|k, _| {
         mandatory

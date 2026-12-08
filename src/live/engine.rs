@@ -24,7 +24,10 @@ use sts2_e2e::{
 };
 use sts2_wire::emit::{self, run_manager as run_wire};
 
-use super::observation::{Observation, boolean, list, number, point, schema, string};
+use super::{
+    observation::{Observation, boolean, list, number, point, schema, string},
+    shop,
+};
 use crate::{
     Failure, Result,
     contract::{self, Context},
@@ -38,6 +41,10 @@ pub(super) enum Action {
     EndTurn,
     Reward(Option<u64>),
     Move(u64),
+    ShopBuy(shop::Item, u64),
+    ShopRemove(u64),
+    ShopLeave,
+    RemoveDeck(u64),
 }
 
 impl Action {
@@ -58,6 +65,12 @@ impl Action {
             }
             Some("pick_card_reward") => Ok(Self::Reward(optional("idx")?)),
             Some("move") => Ok(Self::Move(index("col")?)),
+            Some("shop_buy_card") => Ok(Self::ShopBuy(shop::Item::Card, index("idx")?)),
+            Some("shop_buy_relic") => Ok(Self::ShopBuy(shop::Item::Relic, index("idx")?)),
+            Some("shop_buy_potion") => Ok(Self::ShopBuy(shop::Item::Potion, index("idx")?)),
+            Some("shop_remove_card") => Ok(Self::ShopRemove(index("deck_idx")?)),
+            Some("leave_shop") => Ok(Self::ShopLeave),
+            Some("remove_deck_card") => Ok(Self::RemoveDeck(index("idx")?)),
             _ => Err(coverage("Engine action has no supported mapping")),
         }
     }
@@ -117,6 +130,7 @@ fn screen_actions(obs: &Observation, rm: &RunManager) -> Result<BTreeMap<Action,
     let b = &obs.board;
     let mut actions = BTreeMap::new();
     match obs.context {
+        Context::Shop | Context::ShopRemoval => return shop::actions(b, obs.context, rm),
         Context::Combat => {
             let hand = list(b, "hand", 32)?;
             let cs = rm
@@ -610,6 +624,7 @@ pub(super) fn reconstruct(obs: &Observation) -> Result<RunManager> {
             .map_err(|_| rebuild("Upstream could not reconstruct this card offer"))?;
         }
         Context::Map => {}
+        Context::Shop | Context::ShopRemoval => shop::reconstruct(&board, obs.context, &mut rm)?,
     }
     Ok(rm)
 }
@@ -701,9 +716,12 @@ pub(super) fn checked_decision(
             "Upstream did not expose a scored decision for the full action set",
         ));
     };
-    if Context::from_dtype(decision.dtype).ok() != Some(obs.context)
-        || rows.as_array() != Some(&decision.actions)
-    {
+    let matching_context = match obs.context {
+        Context::Shop => decision.dtype == sts2_e2e::contracts::dt::SHOP,
+        Context::ShopRemoval => decision.dtype == sts2_e2e::contracts::dt::CARD_REMOVE,
+        context => Context::from_dtype(decision.dtype).ok() == Some(context),
+    };
+    if !matching_context || rows.as_array() != Some(&decision.actions) {
         return Err(coverage(
             "Model decision and visible game action sets differ",
         ));
