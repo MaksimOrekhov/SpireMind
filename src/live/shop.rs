@@ -2,7 +2,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Value, json};
-use sts2_core::{run_manager::RunManager, shop::SHOP_ENTRY_SOLD_OUT_PRICE};
+use sts2_core::{GameVersion, run_manager::RunManager, shop::SHOP_ENTRY_SOLD_OUT_PRICE};
 use sts2_wire::{emit::run_manager as run_wire, graft};
 
 use super::{
@@ -42,7 +42,7 @@ fn fail(detail: &str) -> Failure {
     Failure::new("shop_observation", detail)
 }
 
-fn card_fields(card: &Value, out: &mut Value) -> Result<()> {
+pub(super) fn card_fields(card: &Value, out: &mut Value) -> Result<()> {
     out["id"] = json!(string(card, "id")?);
     out["name"] = json!(string(card, "name")?);
     let up = number(card, "upgrade_level", 1)?;
@@ -202,17 +202,52 @@ pub(super) fn reconstruct(b: &Value, context: Context, rm: &mut RunManager) -> R
             "Upstream could not match the displayed merchant discounts",
         ));
     }
-    let actual = run_wire::shop_inventory(rm);
+    check_stock(b, &run_wire::shop_inventory(rm), rm.run_state.game_version)?;
+    let inventory = rm
+        .shop_inventory()
+        .ok_or_else(|| fail("The rebuilt merchant has no inventory"))?;
+    for (row, entry) in stock(b, Item::Card)
+        .into_iter()
+        .zip(inventory.cards.iter().chain(&inventory.colorless_cards))
+    {
+        if row["stocked"] != true {
+            continue;
+        }
+        let card = entry
+            .card
+            .as_ref()
+            .ok_or_else(|| fail("The rebuilt merchant has no card instance"))?;
+        let enchantment = row["enchantment"]
+            .as_str()
+            .map(|name| {
+                let id = graft::resolve_enchantment(name)
+                    .ok_or_else(|| fail("Unknown offer enchantment"))?;
+                let amount = number(row, "enchantment_amount", i32::MAX as u64)? as i32;
+                Ok::<_, Failure>((id, amount))
+            })
+            .transpose()?;
+        if row["upgrade_level"].as_u64() != Some(u64::from(card.upgrade_level()))
+            || !card.enchantments.iter().eq(enchantment)
+        {
+            return Err(fail("Rebuilt merchant card instance differs from the game"));
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn check_stock(b: &Value, actual: &Value, version: GameVersion) -> Result<()> {
     for item in ITEMS {
         let expected = stock(b, item);
-        let imported = list(&actual, item.group(), 40)?;
+        let imported = list(actual, item.group(), 40)?;
         if expected.len() != imported.len()
             || expected.iter().zip(imported).any(|(a, b)| {
-                a["stocked"] != b["available"] || (a["stocked"] == true && a["price"] != b["price"])
+                a["stocked"] != b["available"]
+                    || (a["stocked"] == true
+                        && (a["price"] != b["price"] || !same_item(item, a, b, version)))
             })
         {
             return Err(fail(
-                "Rebuilt merchant stock or price differs from the game",
+                "Rebuilt merchant stock, price or item order differs from the game",
             ));
         }
     }
@@ -220,6 +255,32 @@ pub(super) fn reconstruct(b: &Value, context: Context, rm: &mut RunManager) -> R
         return Err(fail("Rebuilt removal price differs from the game"));
     }
     Ok(())
+}
+
+fn same_item(item: Item, shown: &Value, imported: &Value, version: GameVersion) -> bool {
+    let Some(shown_id) = shown["id"].as_str() else {
+        return false;
+    };
+    let Some(imported_id) = imported["id"].as_str() else {
+        return false;
+    };
+    match item {
+        Item::Card => {
+            let id = graft::resolve_card_id(shown_id, version);
+            id.is_some()
+                && id == graft::resolve_card_id(imported_id, version)
+                && shown["on_sale"] == imported["on_sale"]
+                && shown["is_colorless"] == imported["is_colorless"]
+        }
+        Item::Relic => {
+            let id = graft::resolve_relic_id(shown_id, version);
+            id.is_some() && id == graft::resolve_relic_id(imported_id, version)
+        }
+        Item::Potion => {
+            let id = graft::resolve_potion(shown_id);
+            id.is_some() && id == graft::resolve_potion(imported_id)
+        }
+    }
 }
 
 fn checked_removals<'a>(b: &'a Value, rm: &RunManager) -> Result<Vec<&'a Value>> {

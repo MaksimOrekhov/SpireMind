@@ -210,6 +210,18 @@ fn shop_checks_stock_price_potion_restrictions_and_card_instance() {
 }
 
 #[test]
+fn shop_rejects_a_different_item_at_the_same_price() {
+    let _scope = Scope::enter(model::BUILD);
+    let run = native_shop(CharacterId::Ironclad, false);
+    let obs = observation::sanitize(&frame(&run, Context::Shop), Context::Shop).unwrap();
+    let mut imported = run_wire::shop_inventory(&run);
+    super::super::shop::check_stock(&obs.board, &imported, model::BUILD).unwrap();
+    imported["cards"][0]["id"] = json!("PommelStrike");
+    let err = super::super::shop::check_stock(&obs.board, &imported, model::BUILD).unwrap_err();
+    assert_eq!(err.code, "shop_observation");
+}
+
+#[test]
 fn shop_rebuilds_discounted_and_refreshed_inventory_after_a_manual_purchase() {
     let _scope = Scope::enter(model::BUILD);
     let mut run = native_shop(CharacterId::Ironclad, false);

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Reflection;
 using System.Text.Json;
 using Godot;
 using HarmonyLib;
@@ -128,17 +129,27 @@ internal static partial class SimScreenAdvice
         if (run == null || !IsCurrentRoom(run, RoomType.Shop) ||
             LocalContext.GetMe(run) is not Player player || screen is not NDeckCardSelectScreen)
             return null;
-        var (source, prompt, _, cancelable) = SimCardSelectContext.Peek();
-        if (!IsShopRemovalPrompt(source, prompt) || SelectedCount(screen) != 0 ||
-            ReadSelectionBounds(screen) != (1, 1))
+        if (ObservedSelectionPrefs(screen) is not { } prefs ||
+            prefs.Prompt.LocEntryKey != CardSelectorPrefs.RemoveSelectionPrompt.LocEntryKey ||
+            prefs.MinSelect != 1 || prefs.MaxSelect != 1 || SelectedCount(screen) != 0)
             return null;
         NMerchantRoom? room = SimRoomNodes.MerchantRoom();
         if (room?.Inventory.Inventory?.CardRemovalEntry is not { IsStocked: true } service ||
             !service.EnoughGold)
             return null;
 
+        var choices = ObservedDeckChoices(screen, player, card => card.IsRemovable);
+        if (choices is not { } valid)
+            return null;
+        return ObservedMerchantScreen("shop_removal", screen, run, player, witnessOnly,
+            new(), valid.Rows, valid.Nodes, valid.Labels, prefs.Cancelable, service.Cost);
+    }
+
+    private static (List<Dictionary<string, object?>> Rows, List<Control?> Nodes, List<string> Labels)?
+        ObservedDeckChoices(NCardGridSelectionScreen screen, Player player, Func<CardModel, bool> eligible)
+    {
         var holders = SelectableHolders(screen);
-        var removals = new List<Dictionary<string, object?>>();
+        var rows = new List<Dictionary<string, object?>>();
         foreach (var holder in holders)
         {
             if (holder.CardModel is not CardModel picked || !holder.IsVisibleInTree())
@@ -152,20 +163,19 @@ internal static partial class SimScreenAdvice
                     break;
                 }
             }
-            if (index < 0 || !picked.IsRemovable)
+            if (index < 0 || !eligible(picked))
                 return null;
-            removals.Add(ShopDeckCard(picked, removals.Count, index));
+            rows.Add(ShopDeckCard(picked, rows.Count, index));
         }
-        if (removals.Count == 0)
-            return null;
-        return ObservedMerchantScreen("shop_removal", screen, run, player, witnessOnly,
-            new(), removals, holders.Select(h => (Control?)h).ToList(),
-            holders.Select(h => h.CardModel!.Title).ToList(), cancelable == true, service.Cost);
+        return rows.Count == 0 ? null : (rows, holders.Select(h => (Control?)h).ToList(),
+            holders.Select(h => h.CardModel!.Title).ToList());
     }
 
-    internal static bool IsShopRemovalPrompt(string? source, string? prompt) =>
-        (source is "FromDeckForRemoval" or "FromDeckGeneric") &&
-        prompt == CardSelectorPrefs.RemoveSelectionPrompt.LocEntryKey;
+    // The read-only HUD never installs the upstream global selector patches.
+    // The active screen owns the actual prompt and cancellability.
+    internal static CardSelectorPrefs? ObservedSelectionPrefs(NCardGridSelectionScreen screen) =>
+        screen.GetType().GetField("_prefs", BindingFlags.Instance | BindingFlags.NonPublic)
+            ?.GetValue(screen) as CardSelectorPrefs?;
 
     private static void AddShopCardFields(Dictionary<string, object?> row, CardModel card)
     {
@@ -239,7 +249,7 @@ internal static partial class SimScreenAdvice
 
 internal sealed partial class SimAdvisor
 {
-    internal void OnSpireMindMerchantChange()
+    internal void OnSpireMindObservedScreenChange()
     {
         if (SimRuntime.Mode == SimMode.Advisor && BridgeServer.Instance.IsClientConnected)
             ScheduleAdvice();
@@ -264,14 +274,12 @@ internal static class SpireMindMerchantChanges
     {
         try
         {
-            if (__instance is NDeckCardSelectScreen)
-            {
-                var (source, prompt, _, _) = SimCardSelectContext.Peek();
-                if (!SimScreenAdvice.IsShopRemovalPrompt(source, prompt))
-                    return;
-            }
+            if (__instance is NDeckCardSelectScreen grid &&
+                SimScreenAdvice.ObservedSelectionPrefs(grid)?.Prompt.LocEntryKey !=
+                    CardSelectorPrefs.RemoveSelectionPrompt.LocEntryKey)
+                return;
             if (RunManager.Instance.DebugOnlyGetState()?.CurrentRoom?.RoomType == RoomType.Shop)
-                SimAdvisor.Instance.OnSpireMindMerchantChange();
+                SimAdvisor.Instance.OnSpireMindObservedScreenChange();
         }
         catch (Exception ex)
         {

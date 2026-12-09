@@ -60,3 +60,13 @@
 +
      private static string? ObserverKey(SimScreenDecision screen) =>
          SpireMindCurrent.ScreenKey(screen.AdviceFor, screen.SignatureOrDefault, screen.State);
+--- a/spire-mentor-mod/MainFile.cs
++++ b/spire-mentor-mod/MainFile.cs
+@@ -223,6 +223,7 @@
+         ApplyPatch(typeof(HotkeyResetPatch));
+         ApplyPatch(typeof(HumanEndTurnPatch));
+         ApplyPatch(typeof(ChooseACardOfferPatch));
++        ApplyPatch(typeof(SpireMindMerchantChanges));
+         BridgeServer.Instance.Start(9002);
+         TaskHelper.RunSafely(SimHotkeys.InstallWhenReadyAsync());
+         SimAdvisor.Instance.Prime();
