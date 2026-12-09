@@ -339,7 +339,10 @@ pub fn record(
                     .map(|n| [integer(&n["col"]), integer(&n["row"]), integer(&n["index"])])
                     .collect::<Vec<_>>()
             ),
-            Some(Context::Shop | Context::ShopRemoval) | None => Value::Null,
+            Some(
+                Context::Shop | Context::ShopRemoval | Context::RestSite | Context::RestUpgrade,
+            )
+            | None => Value::Null,
         };
         public = json!({"act":integer(&raw["act"]), "floor":integer(&raw["floor"]), "board":board, "deck":deck, "relics":relics, "potions":potions});
     }

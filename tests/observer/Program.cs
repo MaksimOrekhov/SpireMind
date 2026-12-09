@@ -178,6 +178,28 @@ Check(SpireMindCurrent.ShopKey("shop", shopState) != shopKey, "merchant invalida
 Check(SpireMindCurrent.ScreenKey("shop", shopKey, new()) == null, "closed merchant cannot confirm");
 Check(SpireMindCurrent.ShopKey("shop_removal", shopState) != shopKey, "removal has its own lease");
 
+var restOption = new Dictionary<string, object?>
+{
+    ["index"] = 1, ["option_index"] = 0, ["id"] = "HEAL", ["instance_id"] = 120L,
+};
+var restState = new Dictionary<string, object>
+{
+    ["rest_options"] = new[] { restOption },
+    ["rest_cards"] = Array.Empty<object>(),
+    ["rest_taken"] = Array.Empty<string>(),
+    ["rest_can_leave"] = false,
+};
+string restKey = SpireMindCurrent.RestKey("rest_site", restState);
+var restLease = new SpireMindLease(4, "a43", 43, 19, null, restKey);
+Check(restLease.Confirm(4, 19, null, SpireMindCurrent.ScreenKey("rest_site", restKey, restState)) != null,
+    "unchanged campfire can renew its lease");
+restState["rest_taken"] = new[] { "HEAL" };
+Check(SpireMindCurrent.RestKey("rest_site", restState) != restKey, "healing retires the old campfire suggestion");
+restState["rest_taken"] = Array.Empty<string>();
+restState["rest_can_leave"] = true;
+Check(SpireMindCurrent.RestKey("rest_site", restState) != restKey, "proceed changes the campfire position");
+Check(SpireMindCurrent.ScreenKey("rest_upgrade", restKey, new()) is null, "closed upgrade grid cannot confirm");
+
 const string hud = """
     {"action":"spiremind_hud","version":1,"request_id":"a4","state_id":11,"status":"ok",
      "context":"combat","receive_to_result_ms":35,"forward_ms":8,
@@ -205,6 +227,9 @@ foreach ((string context, string item) in new[]
     ("shop", """{"display_kind":"shop_offer","offer_index":1,"instance_id":9,"shop_kind":"buy_card","item_id":"BASH","price":36}"""),
     ("shop", """{"display_kind":"shop_offer","offer_index":4,"instance_id":12,"shop_kind":"remove_card","deck_instance_id":88,"price":75}"""),
     ("shop_removal", """{"display_kind":"shop_remove_pick","offer_index":0,"instance_id":88,"card_id":"BASH","price":75}"""),
+    ("rest_site", """{"display_kind":"rest_option","offer_index":1,"instance_id":120,"item_id":"HEAL"}"""),
+    ("rest_site", """{"display_kind":"rest_leave"}"""),
+    ("rest_upgrade", """{"display_kind":"rest_upgrade_pick","offer_index":1,"instance_id":13,"card_id":"BASH"}"""),
 })
 {
     var forced = Read($$"""
@@ -225,7 +250,8 @@ Check(SpireMindHudPacket.ReadOnlyVerb(Read("""
     """)) == "", "legacy executable advice is rejected");
 foreach (string verb in new[] { "restore", "rewind", "snapshot_restore", "combat_undo", "coach", "play",
                                "choose", "potion", "end_turn", "autoplay", "autopilot", "autobattle", "restart",
-                               "buy_card", "buy_relic", "buy_potion", "remove_card", "leave_shop", "open_inventory" })
+                               "buy_card", "buy_relic", "buy_potion", "remove_card", "leave_shop", "open_inventory",
+                               "rest_option", "smith_card", "rest_leave", "upgrade_deck_card", "confirm_deck_selection" })
     Check(SpireMindHudPacket.ReadOnlyVerb(Read($$"""{"action":"{{verb}}"}""")) == "", $"read-only route blocks {verb}");
 var clear = SpireMindHudPacket.Parse(Read("""
     {"action":"spiremind_hud","version":1,"request_id":"a4","state_id":11,"status":"clear"}

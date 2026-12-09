@@ -42,10 +42,24 @@ internal static class SpireMindCurrent
             Run = state.GetValueOrDefault("shop_witness"),
         })));
 
+    internal static string RestKey(string context, Dictionary<string, object> state) =>
+        Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            Context = context,
+            Options = state.GetValueOrDefault("rest_options"),
+            Cards = state.GetValueOrDefault("rest_cards"),
+            Taken = state.GetValueOrDefault("rest_taken"),
+            CanLeave = state.GetValueOrDefault("rest_can_leave"),
+            CanCancel = state.GetValueOrDefault("rest_can_cancel"),
+            Run = state.GetValueOrDefault("rest_witness"),
+        })));
+
     internal static string? ScreenKey(string context, string signature, Dictionary<string, object> state)
     {
         if (context is "shop" or "shop_removal")
             return state.ContainsKey("shop_slots") && signature.Length == 64 ? signature : null;
+        if (context is "rest_site" or "rest_upgrade")
+            return state.ContainsKey("rest_options") && signature.Length == 64 ? signature : null;
         (string field, string[] keys) = context switch
         {
             "map_select" => ("nodes", MapKeyFields),

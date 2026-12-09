@@ -385,6 +385,8 @@ impl Cohort {
                 Context::Map => "map",
                 Context::Shop => "shop",
                 Context::ShopRemoval => "shop_removal",
+                Context::RestSite => "rest_site",
+                Context::RestUpgrade => "rest_upgrade",
             })
             .or_default()
             .add(outcome);

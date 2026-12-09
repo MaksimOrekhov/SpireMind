@@ -421,7 +421,9 @@ pub(super) fn screen(
     context: crate::contract::Context,
     actions: &[Value],
 ) -> Result<Value> {
-    use crate::contract::Context::{CardReward, Combat, Map, Shop, ShopRemoval};
+    use crate::contract::Context::{
+        CardReward, Combat, Map, RestSite, RestUpgrade, Shop, ShopRemoval,
+    };
     let run = &rm.run_state;
     let belt: Vec<_> =
         (0..run.potion_belt_cap())
@@ -520,6 +522,9 @@ pub(super) fn screen(
         }
         Combat => return Err(projection("Combat needs the native board projector")),
         Shop | ShopRemoval => return Err(projection("Merchant needs its own witness projector")),
+        RestSite | RestUpgrade => {
+            return Err(projection("Campfire needs its own witness projector"));
+        }
     }
     Ok(board)
 }

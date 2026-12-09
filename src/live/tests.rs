@@ -15,6 +15,7 @@ use crate::{contract::Context, model};
 use clap::Parser;
 
 mod cold_start;
+mod rest;
 mod shop;
 
 // Hand-authored, artificial Advisor wire, not a capture from Slay the Spire 2.
@@ -37,6 +38,8 @@ fn base(context: Context) -> Value {
         Context::Combat => "combat_action",
         Context::Shop => "shop",
         Context::ShopRemoval => "shop_removal",
+        Context::RestSite => "rest_site",
+        Context::RestUpgrade => "rest_upgrade",
     };
     let on_map = context == Context::Map;
     let mut b = json!({
@@ -71,7 +74,7 @@ fn base(context: Context) -> Value {
             }
             b["cards"] = json!(cards);
         }
-        Context::Shop | Context::ShopRemoval => {}
+        Context::Shop | Context::ShopRemoval | Context::RestSite | Context::RestUpgrade => {}
         Context::Combat => {
             b["room_type"] = json!("Monster");
             b["round"] = json!(1);
@@ -1748,7 +1751,9 @@ fn live_model_smoke_synthetic_wire_real_instinct() {
                 }
                 Context::CardReward => assert!(legal.iter().any(|a| a["action"]["kind"] == "skip")),
                 Context::Map => assert_eq!(legal.len(), 2),
-                Context::Shop | Context::ShopRemoval => unreachable!("SM-01 contexts only"),
+                Context::Shop | Context::ShopRemoval | Context::RestSite | Context::RestUpgrade => {
+                    unreachable!("SM-01 contexts only");
+                }
             }
             assert!(result["forward_ms"].as_f64().unwrap() > 0.0);
             println!(

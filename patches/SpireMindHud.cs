@@ -215,9 +215,12 @@ internal sealed partial class SimAdvisor
         "shop" => !SimRoomNodes.MapOpen() && !SimRoomNodes.OverlayUp() &&
             _hudLease?.Screen is NMerchantRoom room && GodotObject.IsInstanceValid(room) &&
             room.IsVisibleInTree() && room.Inventory.IsOpen,
-        "shop_removal" => !SimRoomNodes.MapOpen() && _hudLease?.Screen is CanvasItem removal &&
+        "shop_removal" or "rest_upgrade" => !SimRoomNodes.MapOpen() && _hudLease?.Screen is CanvasItem removal &&
             GodotObject.IsInstanceValid(removal) && removal.IsVisibleInTree() &&
             SimScreenAdvice.SpireMindRewardIsTop(removal),
+        "rest_site" => !SimRoomNodes.MapOpen() && !SimRoomNodes.OverlayUp() &&
+            _hudLease?.Screen is NRestSiteRoom rest && GodotObject.IsInstanceValid(rest) &&
+            rest.IsVisibleInTree(),
         _ => false,
     };
 }
@@ -443,6 +446,33 @@ internal sealed partial class SimHud
                     return false;
                 label = SpireMindText("Remove ", "Удалить ") + cardRow["name"];
                 key = pick;
+                kind = MarkKind.ScreenOption;
+                break;
+            case "rest_leave" when screen?.AdviceFor == "rest_site":
+                key = 0;
+                if (!VisibleSpireMindOption(screen, key))
+                    return false;
+                label = SpireMindText("Continue", "Продолжить");
+                kind = MarkKind.ScreenOption;
+                break;
+            case "rest_option" when screen?.AdviceFor == "rest_site" && item.OfferIndex is int restOption:
+                var option = SpireMindOptions(screen, "rest_options").FirstOrDefault(row =>
+                    Equals(row["index"], restOption) && Equals(row["id"], item.ItemId) &&
+                    Equals(row["instance_id"], item.InstanceId));
+                if (option == null || !VisibleSpireMindOption(screen, restOption))
+                    return false;
+                label = $"{option["name"]}";
+                key = restOption;
+                kind = MarkKind.ScreenOption;
+                break;
+            case "rest_upgrade_pick" when screen?.AdviceFor == "rest_upgrade" && item.OfferIndex is int upgrade:
+                var upgradeCard = SpireMindOptions(screen, "rest_cards").FirstOrDefault(row =>
+                    Equals(row["index"], upgrade) && Equals(row["id"], item.CardId) &&
+                    Equals(row["instance_id"], item.InstanceId));
+                if (upgradeCard == null || !VisibleSpireMindOption(screen, upgrade))
+                    return false;
+                label = SpireMindText("Upgrade ", "Улучшить ") + upgradeCard["name"];
+                key = upgrade;
                 kind = MarkKind.ScreenOption;
                 break;
             default:

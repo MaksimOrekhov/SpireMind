@@ -1,0 +1,43 @@
+--- a/spire-mentor-mod/SimScreenAdvice.cs
++++ b/spire-mentor-mod/SimScreenAdvice.cs
+@@ -235,7 +235,7 @@
+                 NCardRewardSelectionScreen reward => DescribeCardReward(reward),
+                 NChooseACardSelectionScreen choose => DescribeChooseACard(choose),
+                 NCardGridSelectionScreen grid => (SpireMindCurrentSchema.HudEnabled
+-                    ? DescribeObservedShopRemoval(grid, mapWitnessOnly) : null) ?? DescribeCardSelect(grid),
++                    ? DescribeObservedShopRemoval(grid, mapWitnessOnly) ?? DescribeObservedSmith(grid, mapWitnessOnly) : null) ?? DescribeCardSelect(grid),
+                 NRewardsScreen loot => DescribeRewards(loot),
+                 NChooseARelicSelection relic => DescribeRelicChoice(relic),
+                 NChooseABundleSelectionScreen bundle => DescribeBundle(bundle),
+@@ -266,7 +266,8 @@
+             // can still raise ordinary option buttons (it starts a fight if
+             // you call out the fakes), and those outrank the shopfront.
+             ?? Try(DescribeFakeMerchant, nameof(DescribeFakeMerchant))
+-            ?? Try(DescribeRestSite, nameof(DescribeRestSite))
++            ?? Try(() => SpireMindCurrentSchema.HudEnabled
++                ? DescribeObservedRestSite(mapWitnessOnly) : DescribeRestSite(), nameof(DescribeRestSite))
+             ?? Try(DescribeTreasure, nameof(DescribeTreasure));
+     }
+
+--- a/spire-mentor-mod/SimAdvisor.cs
++++ b/spire-mentor-mod/SimAdvisor.cs
+@@ -3287,7 +3287,7 @@
+     /// advice_request (PROTOCOL.md section 5): coach 2 = chips plus the v5.1
+     /// recap / autopsy records.</summary>
+     private static Dictionary<string, object> ModCapabilities() =>
+-        new() { ["spiremind_shop"] = 1, ["spiremind_hud"] = SpireMindHudPacket.WireVersion, ["spiremind_hud_metrics"] = 1, ["coach"] = 2, ["spiremind_lease"] = 1, ["spiremind_power_visibility"] = 1, ["spiremind_card_status"] = 1, ["spiremind_potion_targets"] = 1, ["spiremind_relic_witness"] = 1, ["spiremind_power_tooltip"] = 1, ["spiremind_allchar"] = SpireMindCurrentSchema.Enabled ? 1 : 0, ["spiremind_native_current"] = SpireMindCurrentSchema.Enabled ? SpireMindCurrent.Version : 0 };
++        new() { ["spiremind_rest"] = 1, ["spiremind_shop"] = 1, ["spiremind_hud"] = SpireMindHudPacket.WireVersion, ["spiremind_hud_metrics"] = 1, ["coach"] = 2, ["spiremind_lease"] = 1, ["spiremind_power_visibility"] = 1, ["spiremind_card_status"] = 1, ["spiremind_potion_targets"] = 1, ["spiremind_relic_witness"] = 1, ["spiremind_power_tooltip"] = 1, ["spiremind_allchar"] = SpireMindCurrentSchema.Enabled ? 1 : 0, ["spiremind_native_current"] = SpireMindCurrentSchema.Enabled ? SpireMindCurrent.Version : 0 };
+
+     private static string? ObserverKey(SimScreenDecision screen) =>
+         SpireMindCurrent.ScreenKey(screen.AdviceFor, screen.SignatureOrDefault, screen.State);
+--- a/spire-mentor-mod/MainFile.cs
++++ b/spire-mentor-mod/MainFile.cs
+@@ -224,6 +224,8 @@
+         ApplyPatch(typeof(HumanEndTurnPatch));
+         ApplyPatch(typeof(ChooseACardOfferPatch));
+         ApplyPatch(typeof(SpireMindMerchantChanges));
++        ApplyPatch(typeof(SpireMindRestChanges));
++        ApplyPatch(typeof(SpireMindSmithSelection));
+         BridgeServer.Instance.Start(9002);
+         TaskHelper.RunSafely(SimHotkeys.InstallWhenReadyAsync());
+         SimAdvisor.Instance.Prime();

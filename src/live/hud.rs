@@ -99,7 +99,11 @@ fn suggestion(action: &Value, probability: &Value) -> Option<Value> {
             "offer_index":action["offer_index"],"instance_id":action["instance_id"],
             "card_id":action["id"],"price":action["price"]
         }),
-        "skip" | "end_turn" | "shop_leave" => json!({}),
+        "rest_option" => json!({"offer_index":action["offer_index"],
+            "instance_id":action["instance_id"],"item_id":action["id"]}),
+        "rest_upgrade_pick" => json!({"offer_index":action["offer_index"],
+            "instance_id":action["instance_id"],"card_id":action["id"]}),
+        "skip" | "end_turn" | "shop_leave" | "rest_leave" => json!({}),
         _ => return None,
     };
     out["display_kind"] = json!(if kind == "play" { "card" } else { kind });

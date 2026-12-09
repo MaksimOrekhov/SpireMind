@@ -26,7 +26,7 @@ use sts2_wire::emit::{self, run_manager as run_wire};
 
 use super::{
     observation::{Observation, boolean, list, number, point, schema, string},
-    shop,
+    rest, shop,
 };
 use crate::{
     Failure, Result,
@@ -45,6 +45,8 @@ pub(super) enum Action {
     ShopRemove(u64),
     ShopLeave,
     RemoveDeck(u64),
+    RestOption(u64),
+    SmithCard(u64),
 }
 
 impl Action {
@@ -71,6 +73,8 @@ impl Action {
             Some("shop_remove_card") => Ok(Self::ShopRemove(index("deck_idx")?)),
             Some("leave_shop") => Ok(Self::ShopLeave),
             Some("remove_deck_card") => Ok(Self::RemoveDeck(index("idx")?)),
+            Some("rest_option") => Ok(Self::RestOption(index("idx")?)),
+            Some("smith_card" | "upgrade_deck_card") => Ok(Self::SmithCard(index("idx")?)),
             _ => Err(coverage("Engine action has no supported mapping")),
         }
     }
@@ -131,6 +135,7 @@ fn screen_actions(obs: &Observation, rm: &RunManager) -> Result<BTreeMap<Action,
     let mut actions = BTreeMap::new();
     match obs.context {
         Context::Shop | Context::ShopRemoval => return shop::actions(b, obs.context, rm),
+        Context::RestSite | Context::RestUpgrade => return rest::actions(b, obs.context, rm),
         Context::Combat => {
             let hand = list(b, "hand", 32)?;
             let cs = rm
@@ -625,6 +630,9 @@ pub(super) fn reconstruct(obs: &Observation) -> Result<RunManager> {
         }
         Context::Map => {}
         Context::Shop | Context::ShopRemoval => shop::reconstruct(&board, obs.context, &mut rm)?,
+        Context::RestSite | Context::RestUpgrade => {
+            rest::reconstruct(&board, obs.context, &mut rm)?
+        }
     }
     Ok(rm)
 }
@@ -637,6 +645,11 @@ pub fn advise(net: &E2eNet, obs: &Observation) -> Result<Value> {
         return Ok(result);
     }
     let mut rm = reconstruct(obs)?;
+    if obs.context == Context::RestSite && rest::forced_proceed(&obs.board, &mut rm) {
+        return Ok(json!({"status":"forced","legal_actions":[
+            {"action_id":0,"action":{"kind":"rest_leave"}}
+        ],"forced_action_id":0}));
+    }
     let (rows, actions) = checked_actions(obs, &rm)?;
     if actions.len() == 1 {
         return Ok(json!({"status":"forced","legal_actions":actions,"forced_action_id":0}));
@@ -660,6 +673,11 @@ pub(super) fn checked_actions(obs: &Observation, rm: &RunManager) -> Result<(Val
                 .as_ref()
                 .ok_or_else(|| rebuild("Missing combat after graft"))?,
         ),
+        Context::RestUpgrade => json!(sts2_e2e::env::mask_rejectable(
+            rm,
+            "rest_site",
+            run_wire::available_actions(rm).as_array().unwrap().clone()
+        )),
         _ => run_wire::available_actions(rm),
     };
     let rows = engine
@@ -719,6 +737,8 @@ pub(super) fn checked_decision(
     let matching_context = match obs.context {
         Context::Shop => decision.dtype == sts2_e2e::contracts::dt::SHOP,
         Context::ShopRemoval => decision.dtype == sts2_e2e::contracts::dt::CARD_REMOVE,
+        Context::RestSite => decision.dtype == sts2_e2e::contracts::dt::REST,
+        Context::RestUpgrade => decision.dtype == sts2_e2e::contracts::dt::SMITH,
         context => Context::from_dtype(decision.dtype).ok() == Some(context),
     };
     if !matching_context || rows.as_array() != Some(&decision.actions) {

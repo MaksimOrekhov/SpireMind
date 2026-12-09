@@ -97,7 +97,8 @@ impl Samples {
             Ok(Context::Combat) => self.combat.push(ms),
             Ok(Context::CardReward) => self.card_reward.push(ms),
             Ok(Context::Map) => self.map.push(ms),
-            Ok(Context::Shop | Context::ShopRemoval) | Err(_) => {}
+            Ok(Context::Shop | Context::ShopRemoval | Context::RestSite | Context::RestUpgrade)
+            | Err(_) => {}
         }
     }
 }

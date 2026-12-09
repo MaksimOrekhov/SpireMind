@@ -8,6 +8,7 @@ mod native_current;
 mod observation;
 mod powers;
 mod relics;
+mod rest;
 mod session;
 mod shop;
 mod sim_observation;
@@ -210,6 +211,9 @@ fn label(a: &Value) -> String {
             a["name"].as_str().unwrap_or("?"),
             a["offer_index"]
         ),
+        Some("rest_option") => a["name"].as_str().unwrap_or("?").to_owned(),
+        Some("rest_upgrade_pick") => format!("Upgrade {}", a["name"].as_str().unwrap_or("?")),
+        Some("rest_leave") => "Continue".to_owned(),
         Some("skip") => "Skip".to_owned(),
         _ => "Unknown action".to_owned(),
     };
