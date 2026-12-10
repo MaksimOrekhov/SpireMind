@@ -1,0 +1,57 @@
+--- a/spire-mentor-mod/MainFile.cs
++++ b/spire-mentor-mod/MainFile.cs
+@@ -227,6 +227,8 @@
+         ApplyPatch(typeof(SpireMindRestChanges));
+         ApplyPatch(typeof(SpireMindSmithSelection));
+         ApplyPatch(typeof(SpireMindEventChanges));
++        ApplyPatch(typeof(SpireMindCombatChoicePlay));
++        ApplyPatch(typeof(SimScreenAdvice.SpireMindCombatChoicePress));
+         BridgeServer.Instance.Start(9002);
+         TaskHelper.RunSafely(SimHotkeys.InstallWhenReadyAsync());
+         SimAdvisor.Instance.Prime();
+--- a/spire-mentor-mod/SimScreenAdvice.cs
++++ b/spire-mentor-mod/SimScreenAdvice.cs
+@@ -250,7 +250,8 @@
+         // hand card is refused while anything is stacked
+         // (`NOverlayStack.Instance.ScreenCount > 0`, NPlayerHand.
+         // OnHolderPressed), so a stacked screen genuinely outranks it.
+-        SimScreenDecision? handSelect = Try(DescribeHandSelect, nameof(DescribeHandSelect));
++        SimScreenDecision? handSelect = Try(() => SpireMindCurrentSchema.HudEnabled
++            ? DescribeObservedCombatChoice(mapWitnessOnly) : DescribeHandSelect(), nameof(DescribeHandSelect));
+         if (handSelect != null)
+         {
+             return handSelect;
+--- a/spire-mentor-mod/SimAdvisor.cs
++++ b/spire-mentor-mod/SimAdvisor.cs
+@@ -3287,7 +3287,7 @@
+     /// advice_request (PROTOCOL.md section 5): coach 2 = chips plus the v5.1
+     /// recap / autopsy records.</summary>
+     private static Dictionary<string, object> ModCapabilities() =>
+-        new() { ["spiremind_event"] = 1, ["spiremind_rest"] = 1, ["spiremind_shop"] = 1, ["spiremind_hud"] = SpireMindHudPacket.WireVersion, ["spiremind_hud_metrics"] = 1, ["coach"] = 2, ["spiremind_lease"] = 1, ["spiremind_power_visibility"] = 1, ["spiremind_card_status"] = 1, ["spiremind_potion_targets"] = 1, ["spiremind_relic_witness"] = 1, ["spiremind_power_tooltip"] = 1, ["spiremind_allchar"] = SpireMindCurrentSchema.Enabled ? 1 : 0, ["spiremind_native_current"] = SpireMindCurrentSchema.Enabled ? SpireMindCurrent.Version : 0 };
++        new() { ["spiremind_combat_choice"] = 1, ["spiremind_event"] = 1, ["spiremind_rest"] = 1, ["spiremind_shop"] = 1, ["spiremind_hud"] = SpireMindHudPacket.WireVersion, ["spiremind_hud_metrics"] = 1, ["coach"] = 2, ["spiremind_lease"] = 1, ["spiremind_power_visibility"] = 1, ["spiremind_card_status"] = 1, ["spiremind_potion_targets"] = 1, ["spiremind_relic_witness"] = 1, ["spiremind_power_tooltip"] = 1, ["spiremind_allchar"] = SpireMindCurrentSchema.Enabled ? 1 : 0, ["spiremind_native_current"] = SpireMindCurrentSchema.Enabled ? SpireMindCurrent.Version : 0 };
+
+     private static string? ObserverKey(SimScreenDecision screen) =>
+         SpireMindCurrent.ScreenKey(screen.AdviceFor, screen.SignatureOrDefault, screen.State);
+--- a/spire-mentor-mod/SimHighlights.cs
++++ b/spire-mentor-mod/SimHighlights.cs
+@@ -268,7 +268,8 @@
+                 ring.Node = decision != null && m.Key >= 0 && m.Key < decision.OptionNodes.Count
+                     ? decision.OptionNodes[m.Key]
+                     : null;
+-                ring.GridCard = (ring.Node as NGridCardHolder)?.CardModel;
++                ring.GridCard = (ring.Node as NGridCardHolder)?.CardModel ??
++                    (ring.Node as NHandCardHolder)?.CardNode?.Model;
+                 ring.Pad = 6f;
+                 break;
+             case MarkKind.Skip:
+@@ -656,7 +657,9 @@
+             anchor = ring.HandHolder?.CardNode ?? hand?.GetCard(ring.Card);
+         }
+         if (anchor == null || !GodotObject.IsInstanceValid(anchor) || !anchor.IsVisibleInTree() ||
+-            (anchor is NGridCardHolder grid && !ReferenceEquals(grid.CardModel, ring.GridCard)))
++            (anchor is NGridCardHolder grid && !ReferenceEquals(grid.CardModel, ring.GridCard)) ||
++            (ring.Card == null && anchor is NHandCardHolder pick &&
++                !ReferenceEquals(pick.CardNode?.Model, ring.GridCard)))
+         {
+             SetSpireMindFrameVisibility(ring.Frame, false);
+             if (ring.Glow is { } glow && GodotObject.IsInstanceValid(glow))

@@ -101,7 +101,7 @@ fn suggestion(action: &Value, probability: &Value) -> Option<Value> {
         }),
         "rest_option" | "event_option" => json!({"offer_index":action["offer_index"],
             "instance_id":action["instance_id"],"item_id":action["id"]}),
-        "rest_upgrade_pick" => json!({"offer_index":action["offer_index"],
+        "rest_upgrade_pick" | "combat_choice_pick" => json!({"offer_index":action["offer_index"],
             "instance_id":action["instance_id"],"card_id":action["id"]}),
         "skip" | "end_turn" | "shop_leave" | "rest_leave" => json!({}),
         _ => return None,

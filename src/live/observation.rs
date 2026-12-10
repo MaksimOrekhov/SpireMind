@@ -649,6 +649,7 @@ pub fn context(value: &Value) -> Result<Context> {
         "rest_site" => Ok(Context::RestSite),
         "rest_upgrade" => Ok(Context::RestUpgrade),
         "event" => Ok(Context::Event),
+        "combat_choice" => Ok(Context::CombatChoice),
         _ => Err(Failure::new(
             "unsupported_state",
             "The live advisor does not support this screen",
@@ -657,11 +658,20 @@ pub fn context(value: &Value) -> Result<Context> {
 }
 
 pub fn sanitize(raw: &Value, context: Context) -> Result<Observation> {
+    if context == Context::CombatChoice {
+        return super::combat_choice::sanitize(raw);
+    }
     project(raw, context, power, true)
 }
 
 pub(super) fn sanitize_live(raw: &Value, context: Context) -> Result<Observation> {
     confirm_power_capability(raw)?;
+    if context == Context::CombatChoice {
+        return Err(Failure::new(
+            "combat_choice_producer_required",
+            "Combat choices require the versioned native choice producer",
+        ));
+    }
     if matches!(context, Context::Shop | Context::ShopRemoval)
         && (raw["capabilities"]["spiremind_shop"] != 1
             || raw["capabilities"][super::native_current::CAPABILITY]
@@ -940,6 +950,7 @@ fn project(
         Context::Shop | Context::ShopRemoval => super::shop::project(&mut b, context)?,
         Context::RestSite | Context::RestUpgrade => super::rest::project(&mut b, context)?,
         Context::Event => super::event::project(&mut b)?,
+        Context::CombatChoice => unreachable!("combat choice has a separate projection"),
     }
     // The fields above allow the pinned shared envelope. Remove fields from
     // other contexts even when an input redundantly includes them.
@@ -957,6 +968,7 @@ fn project(
             "rest_options rest_taken rest_cards rest_can_leave rest_can_cancel"
         }
         Context::Event => "event_id event_page event_options event_trail",
+        Context::CombatChoice => unreachable!("combat choice has a separate projection"),
     };
     b.as_object_mut().unwrap().retain(|k, _| {
         mandatory

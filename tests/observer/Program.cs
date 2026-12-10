@@ -199,6 +199,15 @@ restState["rest_taken"] = Array.Empty<string>();
 restState["rest_can_leave"] = true;
 Check(SpireMindCurrent.RestKey("rest_site", restState) != restKey, "proceed changes the campfire position");
 Check(SpireMindCurrent.ScreenKey("rest_upgrade", restKey, new()) is null, "closed upgrade grid cannot confirm");
+var combatChoiceScreen = new Dictionary<string, object> { ["cards"] = new[] { 12, 16 }, ["current"] = new { Energy = 1 } };
+string combatChoiceKey = SpireMindCurrent.CombatChoiceKey(100, combatChoiceScreen);
+Check(SpireMindCurrent.ScreenKey("combat_choice", combatChoiceKey, combatChoiceScreen) == combatChoiceKey,
+    "combat choice confirms only the witnessed position");
+Check(combatChoiceKey != SpireMindCurrent.CombatChoiceKey(101, combatChoiceScreen),
+    "an identical offer from a new play retires the old choice");
+combatChoiceScreen["cards"] = new[] { 16 };
+Check(combatChoiceKey != SpireMindCurrent.CombatChoiceKey(100, combatChoiceScreen), "a changed offer retires the old choice");
+Check(SpireMindCurrent.ScreenKey("combat_choice", combatChoiceKey, new()) is null, "closed combat choice cannot confirm");
 
 var eventState = new Dictionary<string, object>
 {
@@ -245,6 +254,7 @@ foreach ((string context, string item) in new[]
     ("rest_site", """{"display_kind":"rest_option","offer_index":1,"instance_id":120,"item_id":"HEAL"}"""),
     ("rest_site", """{"display_kind":"rest_leave"}"""),
     ("rest_upgrade", """{"display_kind":"rest_upgrade_pick","offer_index":1,"instance_id":13,"card_id":"BASH"}"""),
+    ("combat_choice", """{"display_kind":"combat_choice_pick","offer_index":1,"instance_id":13,"card_id":"BASH"}"""),
     ("event", """{"display_kind":"event_option","offer_index":0,"instance_id":12,"item_id":"THE_LANTERN_KEY.pages.KEEP_THE_KEY.options.FIGHT"}"""),
 })
 {

@@ -6,6 +6,8 @@ using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Entities.Creatures;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Helpers;
+using MegaCrit.Sts2.Core.Nodes.Cards.Holders;
+using MegaCrit.Sts2.Core.Nodes.Combat;
 using MegaCrit.Sts2.Core.Nodes.Rooms;
 using MegaCrit.Sts2.Core.Nodes.Screens.Map;
 using MegaCrit.Sts2.Core.Runs;
@@ -222,6 +224,7 @@ internal sealed partial class SimAdvisor
     private bool SpireMindSurfaceActive(string? context) => context switch
     {
         "combat" => !SimRoomNodes.MapOpen() && !SimRoomNodes.OverlayUp() &&
+            NPlayerHand.Instance?.CurrentMode is not (NPlayerHand.Mode.UpgradeSelect or NPlayerHand.Mode.SimpleSelect) &&
             CombatManager.Instance.IsInProgress && !CombatManager.Instance.PlayerActionsDisabled,
         "map" => _hudLease?.Screen is NMapScreen { IsOpen: true, IsTravelEnabled: true, IsTraveling: false } map &&
             GodotObject.IsInstanceValid(map) && map.IsVisibleInTree(),
@@ -234,6 +237,8 @@ internal sealed partial class SimAdvisor
         "shop_removal" or "rest_upgrade" => !SimRoomNodes.MapOpen() && _hudLease?.Screen is CanvasItem removal &&
             GodotObject.IsInstanceValid(removal) && removal.IsVisibleInTree() &&
             SimScreenAdvice.SpireMindRewardIsTop(removal),
+        "combat_choice" => !SimRoomNodes.MapOpen() && !SimRoomNodes.OverlayUp() &&
+            _hudLease?.Screen is NPlayerHand hand && SimScreenAdvice.IsSpireMindCombatChoiceActive(hand),
         "rest_site" => !SimRoomNodes.MapOpen() && !SimRoomNodes.OverlayUp() &&
             _hudLease?.Screen is NRestSiteRoom rest && GodotObject.IsInstanceValid(rest) &&
             rest.IsVisibleInTree(),
@@ -506,6 +511,20 @@ internal sealed partial class SimHud
                     return false;
                 label = $"{eventOption["name"]}";
                 key = eventIndex;
+                kind = MarkKind.ScreenOption;
+                break;
+            case "combat_choice_pick" when screen?.AdviceFor == "combat_choice" &&
+                    item.OfferIndex is int choiceIndex:
+                var pickRow = SpireMindOptions(screen, "cards").FirstOrDefault(row =>
+                    Equals(row["index"], choiceIndex) && Equals(row["id"], item.CardId) &&
+                    Equals(row["instance_id"], item.InstanceId));
+                if (pickRow == null || !VisibleSpireMindOption(screen, choiceIndex) ||
+                    screen.OptionNodes[choiceIndex] is not NHandCardHolder { CardNode.Model: { } choiceCard } ||
+                    SpireMindCurrent.HandInstance(choiceCard) != item.InstanceId)
+                    return false;
+                label = (screen.State["choice_kind"] as string == "upgrade"
+                    ? SpireMindText("Upgrade ", "Улучшить ") : SpireMindText("Exhaust ", "Сжечь ")) + choiceCard.Title;
+                key = choiceIndex;
                 kind = MarkKind.ScreenOption;
                 break;
             default:

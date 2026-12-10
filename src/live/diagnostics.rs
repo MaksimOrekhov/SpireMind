@@ -344,7 +344,8 @@ pub fn record(
                 | Context::ShopRemoval
                 | Context::RestSite
                 | Context::RestUpgrade
-                | Context::Event,
+                | Context::Event
+                | Context::CombatChoice,
             )
             | None => Value::Null,
         };

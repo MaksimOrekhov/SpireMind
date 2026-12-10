@@ -34,6 +34,8 @@ internal sealed record SpireMindSuggestion(
                 !string.IsNullOrEmpty(ItemId),
             ("rest_upgrade", "rest_upgrade_pick") => OfferIndex >= 0 && InstanceId > 0 &&
                 !string.IsNullOrEmpty(CardId),
+            ("combat_choice", "combat_choice_pick") => OfferIndex >= 0 && InstanceId > 0 &&
+                !string.IsNullOrEmpty(CardId),
             ("event", "event_option") => OfferIndex >= 0 && InstanceId > 0 &&
                 !string.IsNullOrEmpty(ItemId),
             _ => false,
@@ -92,7 +94,7 @@ internal sealed record SpireMindHudPacket(
             if (packet.Status == "clear")
                 return packet.Suggestions == null ? packet : null;
             if (packet.Context is not ("combat" or "card_reward" or "map" or "shop" or "shop_removal" or
-                "rest_site" or "rest_upgrade" or "event") ||
+                "rest_site" or "rest_upgrade" or "event" or "combat_choice") ||
                 packet.ReceiveToResultMs is not >= 0 || packet.ForwardMs is < 0 ||
                 packet.Suggestions == null || packet.ReceivedQpc is <= 0)
                 return null;

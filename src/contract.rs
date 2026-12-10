@@ -23,6 +23,8 @@ pub enum Context {
     RestUpgrade,
     #[value(skip)]
     Event,
+    #[value(skip)]
+    CombatChoice,
 }
 
 impl Context {
@@ -153,7 +155,8 @@ pub fn legal(d: &Decision, rm: &RunManager, context: Context) -> Result<Vec<Valu
         | Context::ShopRemoval
         | Context::RestSite
         | Context::RestUpgrade
-        | Context::Event => {
+        | Context::Event
+        | Context::CombatChoice => {
             return Err(malformed("Expected an SM-01 context"));
         }
     };
@@ -168,7 +171,7 @@ pub fn legal(d: &Decision, rm: &RunManager, context: Context) -> Result<Vec<Valu
     d.actions.iter().enumerate().map(|(id, raw)| {
         let detail = match context {
             Context::Combat => card_action(d, rm, raw)?,
-            Context::Shop | Context::ShopRemoval | Context::RestSite | Context::RestUpgrade | Context::Event => {
+            Context::Shop | Context::ShopRemoval | Context::RestSite | Context::RestUpgrade | Context::Event | Context::CombatChoice => {
                 return Err(malformed("Expected an SM-01 context"));
             }
             Context::Map => {

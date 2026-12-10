@@ -65,7 +65,10 @@ def prepare(output, native_current, hud=False):
             patch = ROOT / "patches/spire-mentor-grid.patch"
             subprocess.run(["git", "apply", "--check", str(patch)], cwd=source, env=env, check=True)
             subprocess.run(["git", "apply", str(patch)], cwd=source, env=env, check=True)
-            for name in ("SpireMindHud.cs", "SpireMindHudProtocol.cs", "SpireMindShop.cs", "SpireMindRest.cs", "SpireMindEvent.cs"):
+            patch = ROOT / "patches/spire-mentor-combat-choice.patch"
+            subprocess.run(["git", "apply", "--check", str(patch)], cwd=source, env=env, check=True)
+            subprocess.run(["git", "apply", str(patch)], cwd=source, env=env, check=True)
+            for name in ("SpireMindHud.cs", "SpireMindHudProtocol.cs", "SpireMindShop.cs", "SpireMindRest.cs", "SpireMindEvent.cs", "SpireMindCombatChoice.cs"):
                 (mod / name).write_bytes((ROOT / "patches" / name).read_bytes())
             event_contracts = (ROOT / "patches/event-contracts.json").read_text(encoding="utf-8")
             (mod / "SpireMindEventContracts.cs").write_text(

@@ -1,5 +1,6 @@
 mod advisor_experiment;
 pub(crate) mod allchar;
+mod combat_choice;
 pub(crate) mod compatibility;
 mod diagnostics;
 mod engine;
@@ -215,6 +216,15 @@ fn label(a: &Value) -> String {
         Some("rest_option") => a["name"].as_str().unwrap_or("?").to_owned(),
         Some("event_option") => a["name"].as_str().unwrap_or("?").to_owned(),
         Some("rest_upgrade_pick") => format!("Upgrade {}", a["name"].as_str().unwrap_or("?")),
+        Some("combat_choice_pick") => format!(
+            "{} {}",
+            if a["choice_kind"] == "upgrade" {
+                "Upgrade"
+            } else {
+                "Exhaust"
+            },
+            a["name"].as_str().unwrap_or("?")
+        ),
         Some("rest_leave") => "Continue".to_owned(),
         Some("skip") => "Skip".to_owned(),
         _ => "Unknown action".to_owned(),
@@ -728,7 +738,9 @@ pub fn sanitize_file(input: &Path, output: &Path) -> Result<Value> {
 }
 
 fn sanitize_capture(raw: &Value) -> Result<Observation> {
-    if raw.get("native_current").is_some() {
+    if raw["advice_for"] == "combat_choice" {
+        combat_choice::sanitize(raw)
+    } else if raw.get("native_current").is_some() {
         native_current::sanitize(raw)
     } else {
         observation::sanitize(raw, observation::context(raw)?)
@@ -737,7 +749,12 @@ fn sanitize_capture(raw: &Value) -> Result<Observation> {
 
 fn advise(models: &mut model::LiveModels, obs: &Observation) -> Result<Value> {
     let character = model::observed_character(&obs.board["run_state"])?;
-    engine::advise(models.selected(character)?, obs)
+    let net = models.selected(character)?;
+    if obs.context == crate::contract::Context::CombatChoice {
+        combat_choice::advise(net, obs)
+    } else {
+        engine::advise(net, obs)
+    }
 }
 
 pub fn replay(mut models: model::LiveModels, files: &[PathBuf]) -> Result<(Value, bool)> {

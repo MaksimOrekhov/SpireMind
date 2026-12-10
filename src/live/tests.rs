@@ -43,6 +43,7 @@ fn base(context: Context) -> Value {
         Context::RestSite => "rest_site",
         Context::RestUpgrade => "rest_upgrade",
         Context::Event => "event",
+        Context::CombatChoice => "combat_choice",
     };
     let on_map = context == Context::Map;
     let mut b = json!({
@@ -81,7 +82,8 @@ fn base(context: Context) -> Value {
         | Context::ShopRemoval
         | Context::RestSite
         | Context::RestUpgrade
-        | Context::Event => {}
+        | Context::Event
+        | Context::CombatChoice => {}
         Context::Combat => {
             b["room_type"] = json!("Monster");
             b["round"] = json!(1);
@@ -1766,7 +1768,8 @@ fn live_model_smoke_synthetic_wire_real_instinct() {
                 | Context::ShopRemoval
                 | Context::RestSite
                 | Context::RestUpgrade
-                | Context::Event => {
+                | Context::Event
+                | Context::CombatChoice => {
                     unreachable!("SM-01 contexts only");
                 }
             }

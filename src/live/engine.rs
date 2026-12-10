@@ -140,6 +140,9 @@ fn screen_actions(obs: &Observation, rm: &RunManager) -> Result<BTreeMap<Action,
         Context::Shop | Context::ShopRemoval => return shop::actions(b, obs.context, rm),
         Context::RestSite | Context::RestUpgrade => return rest::actions(b, obs.context, rm),
         Context::Event => return event::actions(b, rm),
+        Context::CombatChoice => {
+            return Err(coverage("Combat choice requires the native choice path"));
+        }
         Context::Combat => {
             let hand = list(b, "hand", 32)?;
             let cs = rm
@@ -634,6 +637,9 @@ pub(super) fn reconstruct(obs: &Observation) -> Result<RunManager> {
         }
         Context::Map => {}
         Context::Event => event::reconstruct(&board, &mut rm)?,
+        Context::CombatChoice => {
+            return Err(rebuild("Combat choice requires the native choice path"));
+        }
         Context::Shop | Context::ShopRemoval => shop::reconstruct(&board, obs.context, &mut rm)?,
         Context::RestSite | Context::RestUpgrade => {
             rest::reconstruct(&board, obs.context, &mut rm)?
