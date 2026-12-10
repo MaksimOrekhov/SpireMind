@@ -222,6 +222,27 @@ fn shop_rejects_a_different_item_at_the_same_price() {
 }
 
 #[test]
+fn long_store_removal_keeps_the_full_deck_offer() {
+    let _scope = Scope::enter(model::BUILD);
+    let mut run = native_shop(CharacterId::Defect, false);
+    let card = run.run_state.master_deck[0];
+    run.run_state
+        .master_deck
+        .extend(std::iter::repeat_n(card, 32));
+    let mut raw = frame(&run, Context::ShopRemoval);
+    let expected = run.run_state.removal_offer_order().len();
+    assert!(expected > 32);
+    let obs = observation::sanitize_live(&raw, Context::ShopRemoval).unwrap();
+    let rebuilt = engine::reconstruct(&obs).unwrap();
+    let (_, actions) = engine::checked_actions(&obs, &rebuilt).unwrap();
+    assert_eq!(actions.len(), expected);
+    raw["removal_cards"].as_array_mut().unwrap().truncate(26);
+    let obs = observation::sanitize_live(&raw, Context::ShopRemoval).unwrap();
+    let rebuilt = engine::reconstruct(&obs).unwrap();
+    assert!(engine::checked_actions(&obs, &rebuilt).is_err());
+}
+
+#[test]
 fn shop_rebuilds_discounted_and_refreshed_inventory_after_a_manual_purchase() {
     let _scope = Scope::enter(model::BUILD);
     let mut run = native_shop(CharacterId::Ironclad, false);

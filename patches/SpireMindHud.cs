@@ -27,6 +27,7 @@ internal sealed partial class SimAdvisor
     private HudDelivery? _hudAwaitingDraw;
     private HudDelivery? _hudMeasuredDraw;
     private HudFrameSample? _hudFrameSample;
+    private Control? _hudGridNode;
 
     private sealed class HudFrameSample(HudDelivery delivery, bool hidden)
     {
@@ -69,8 +70,23 @@ internal sealed partial class SimAdvisor
         _hudAwaitingDraw = null;
         _hudMeasuredDraw = null;
         _hudFrameSample = null;
+        _hudGridNode = null;
         _hudDirty = true;
         SimHud.Instance.ClearSpireMindHud();
+    }
+
+    private void ConfirmSpireMindHud(SimScreenDecision? screen)
+    {
+        _hudConfirmedAt = Time.GetTicksMsec();
+        if (_hudCurrent?.Packet is not { Context: "shop_removal" or "rest_upgrade",
+                Suggestions.Length: > 0 } packet || screen == null ||
+            packet.Suggestions[0].OfferIndex is not int index || index >= screen.OptionNodes.Count)
+            return;
+        Control? node = screen.OptionNodes[index];
+        if (ReferenceEquals(node, _hudGridNode))
+            return;
+        _hudGridNode = node;
+        _hudDirty = true;
     }
 
     private void TickSpireMindHud()
@@ -444,10 +460,12 @@ internal sealed partial class SimHud
                 var cardRow = SpireMindOptions(screen, "removal_cards").FirstOrDefault(row =>
                     Equals(row["index"], pick) && Equals(row["id"], item.CardId) &&
                     Equals(row["instance_id"], item.InstanceId));
-                if (cardRow == null || !VisibleSpireMindOption(screen, pick) ||
+                if (cardRow == null ||
                     !Equals(screen.State.GetValueOrDefault("removal_price"), item.Price))
                     return false;
                 label = SpireMindText("Remove ", "Удалить ") + cardRow["name"];
+                if (!VisibleSpireMindOption(screen, pick))
+                    return true;
                 key = pick;
                 kind = MarkKind.ScreenOption;
                 break;
@@ -472,9 +490,11 @@ internal sealed partial class SimHud
                 var upgradeCard = SpireMindOptions(screen, "rest_cards").FirstOrDefault(row =>
                     Equals(row["index"], upgrade) && Equals(row["id"], item.CardId) &&
                     Equals(row["instance_id"], item.InstanceId));
-                if (upgradeCard == null || !VisibleSpireMindOption(screen, upgrade))
+                if (upgradeCard == null)
                     return false;
                 label = SpireMindText("Upgrade ", "Улучшить ") + upgradeCard["name"];
+                if (!VisibleSpireMindOption(screen, upgrade))
+                    return true;
                 key = upgrade;
                 kind = MarkKind.ScreenOption;
                 break;

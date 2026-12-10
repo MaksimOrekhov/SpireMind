@@ -22,6 +22,9 @@ namespace SpireMentor;
 
 internal static partial class SimScreenAdvice
 {
+    private static readonly FieldInfo? DeckChoiceCards = typeof(NCardGridSelectionScreen)
+        .GetField("_cards", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.DeclaredOnly);
+
     // Both describers only read manually opened screens. They deliberately
     // leave SimScreenDecision.Choose on its read-only default.
     private static SimScreenDecision? DescribeObservedShop(NMerchantRoom room, RunState run, bool witnessOnly)
@@ -148,27 +151,32 @@ internal static partial class SimScreenAdvice
     private static (List<Dictionary<string, object?>> Rows, List<Control?> Nodes, List<string> Labels)?
         ObservedDeckChoices(NCardGridSelectionScreen screen, Player player, Func<CardModel, bool> eligible)
     {
-        var holders = SelectableHolders(screen);
-        var rows = new List<Dictionary<string, object?>>();
-        foreach (var holder in holders)
-        {
-            if (holder.CardModel is not CardModel picked || !holder.IsVisibleInTree())
+        // The grid virtualizes its scroll rows. The screen-owned source is
+        // the complete choice. Holders only tell the HUD where it may draw.
+        if (DeckChoiceCards?.GetValue(screen) is not IEnumerable<CardModel> offered)
+            return null;
+        var deck = new Dictionary<CardModel, int>(ReferenceEqualityComparer.Instance);
+        for (int i = 0; i < player.Deck.Cards.Count; i++)
+            if (!deck.TryAdd(player.Deck.Cards[i], i))
                 return null;
-            int index = -1;
-            for (int i = 0; i < player.Deck.Cards.Count; i++)
-            {
-                if (ReferenceEquals(player.Deck.Cards[i], picked))
-                {
-                    index = i;
-                    break;
-                }
-            }
-            if (index < 0 || !eligible(picked))
+        var mounted = new Dictionary<CardModel, Control>(ReferenceEqualityComparer.Instance);
+        foreach (var holder in SelectableHolders(screen))
+            if (holder.CardModel is { } card && holder.IsVisibleInTree() && !mounted.TryAdd(card, holder))
+                return null;
+        var rows = new List<Dictionary<string, object?>>();
+        var nodes = new List<Control?>();
+        var labels = new List<string>();
+        var identities = new HashSet<CardModel>(ReferenceEqualityComparer.Instance);
+        foreach (var picked in offered)
+        {
+            if (picked == null || !deck.TryGetValue(picked, out int index) ||
+                !eligible(picked) || !identities.Add(picked))
                 return null;
             rows.Add(ShopDeckCard(picked, rows.Count, index));
+            nodes.Add(mounted.GetValueOrDefault(picked));
+            labels.Add(picked.Title);
         }
-        return rows.Count == 0 ? null : (rows, holders.Select(h => (Control?)h).ToList(),
-            holders.Select(h => h.CardModel!.Title).ToList());
+        return rows.Count == 0 ? null : (rows, nodes, labels);
     }
 
     // The read-only HUD never installs the upstream global selector patches.

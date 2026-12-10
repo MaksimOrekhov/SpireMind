@@ -1,4 +1,7 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::OnceLock,
+};
 
 use serde_json::{Value, json};
 use sts2_core::run_manager::{Phase, RunAction, RunManager};
@@ -10,9 +13,13 @@ use super::{
 };
 use crate::{Failure, Result};
 
-const KEY_PICK: &str = "THE_LANTERN_KEY.pages.INITIAL.options.KEEP_THE_KEY";
-const KEY_PICK_TITLE: &str = "THE_LANTERN_KEY.pages.INITIAL.options.KEEP_THE_KEY.title";
-const KEY_NEXT: &str = "THE_LANTERN_KEY.pages.KEEP_THE_KEY.description";
+pub(super) fn contracts() -> &'static Value {
+    static CONTRACTS: OnceLock<Value> = OnceLock::new();
+    CONTRACTS.get_or_init(|| {
+        serde_json::from_str(include_str!("../../patches/event-contracts.json"))
+            .expect("checked event contracts")
+    })
+}
 
 fn fail(detail: &str) -> Failure {
     Failure::new("event_observation", detail)
@@ -25,14 +32,17 @@ pub(super) fn project(b: &mut Value) -> Result<()> {
     let trail = list(b, "event_trail", 1)?;
     let page = string(b, "event_page")?;
     let id = string(b, "event_id")?;
-    let expected_trail = match (id, page) {
-        ("BYRDONIS_NEST", "BYRDONIS_NEST.pages.INITIAL.description")
-        | ("DROWNING_BEACON", "DROWNING_BEACON.pages.INITIAL.description")
-        | ("THE_LANTERN_KEY", "THE_LANTERN_KEY.pages.INITIAL.description") => &[][..],
-        ("THE_LANTERN_KEY", KEY_NEXT) => &[json!(KEY_PICK_TITLE)][..],
-        _ => return Err(fail("This event page has no exact reconstruction")),
-    };
-    if trail != expected_trail {
+    let contract = contracts()
+        .get(page)
+        .filter(|_| {
+            page.split_once(".pages.")
+                .is_some_and(|(event, _)| event == id)
+        })
+        .ok_or_else(|| fail("This event page has no exact reconstruction"))?;
+    let after = contract["after"]
+        .as_str()
+        .map(|key| json!(format!("{key}.title")));
+    if !trail.iter().eq(after.iter()) {
         return Err(fail(
             "This event page does not match the observed choice history",
         ));
@@ -40,26 +50,44 @@ pub(super) fn project(b: &mut Value) -> Result<()> {
     let mut identities = BTreeSet::new();
     let mut slots = BTreeSet::new();
     let mut visible = Vec::new();
-    for (i, row) in list(b, "event_options", 4)?.iter().enumerate() {
-        let index = number(row, "index", 3)?;
-        let slot = number(row, "slot", 3)?;
+    let expected = contract["options"]
+        .as_object()
+        .expect("checked event options");
+    let shown = list(b, "event_options", 8)?;
+    if shown.len() != expected.len() || shown.is_empty() {
+        return Err(fail("The displayed list is incomplete for this event page"));
+    }
+    let mut keys = BTreeSet::new();
+    for (i, row) in shown.iter().enumerate() {
+        let index = number(row, "index", 7)?;
+        let slot = number(row, "slot", 7)?;
         let handle = number(row, "instance_id", i64::MAX as u64)?;
         let key = string(row, "key")?;
-        if index != i as u64 || handle == 0 || !identities.insert(handle) || !slots.insert(slot) {
+        if index != i as u64
+            || handle == 0
+            || !identities.insert(handle)
+            || !slots.insert(slot)
+            || !keys.insert(key)
+        {
             return Err(schema("event option identity"));
         }
         let terms = row["terms"]
             .as_object()
             .ok_or_else(|| schema("event terms"))?;
-        if terms.len() > 2
-            || !terms.iter().all(|(name, val)| match name.as_str() {
-                "MaxHp" | "HpLoss" | "Gold" => val.as_u64().is_some_and(|n| n <= 100_000),
-                "Card" | "Potion" | "Relic" => val.as_str().is_some_and(|s| {
-                    s.len() <= 64
-                        && !s.is_empty()
-                        && s.bytes().all(|c| c.is_ascii_uppercase() || c == b'_')
-                }),
-                _ => false,
+        let option = expected
+            .get(key)
+            .and_then(Value::as_object)
+            .ok_or_else(|| fail("The displayed option does not belong to this page"))?;
+        if terms.len() != option.len()
+            || !option.iter().all(|(name, kind)| {
+                if kind == "int" {
+                    terms
+                        .get(name)
+                        .and_then(Value::as_u64)
+                        .is_some_and(|n| n <= 100_000)
+                } else {
+                    terms.get(name) == Some(kind)
+                }
             })
         {
             return Err(schema("visible event terms"));
@@ -70,9 +98,6 @@ pub(super) fn project(b: &mut Value) -> Result<()> {
             "lethal":boolean(row,"lethal")?,"terms":terms}),
         );
     }
-    if visible.is_empty() {
-        return Err(fail("No current event options are visible"));
-    }
     b["event_options"] = json!(visible);
     Ok(())
 }
@@ -80,16 +105,16 @@ pub(super) fn project(b: &mut Value) -> Result<()> {
 pub(super) fn reconstruct(b: &Value, rm: &mut RunManager) -> Result<()> {
     graft::enter_event(rm, string(b, "event_id")?)
         .map_err(|_| fail("Upstream cannot reconstruct this event"))?;
-    if b["event_page"] == KEY_NEXT {
-        // Keep the Key only advances the page. It changes no resources and
-        // consumes no RNG, so the current live run can be its starting state.
+    if let Some(after) = contracts()[string(b, "event_page")?]["after"].as_str() {
+        // Every admitted history transition only advances the page. The
+        // current resources are therefore also valid on the preceding page.
         let initial = run_wire::event_option_infos(rm);
         let idx = initial
             .as_array()
             .and_then(|options| {
                 options
                     .iter()
-                    .position(|o| o["loc_key"] == KEY_PICK && o["enabled"] == true)
+                    .position(|o| o["loc_key"] == after && o["enabled"] == true)
             })
             .ok_or_else(|| fail("The witnessed Lantern Key choice is unavailable upstream"))?;
         let _ = rm.take_action(RunAction::EventChoice { idx });

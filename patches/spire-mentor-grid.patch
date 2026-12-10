@@ -1,0 +1,39 @@
+--- a/spire-mentor-mod/SimAdvisor.cs
++++ b/spire-mentor-mod/SimAdvisor.cs
+@@ -3316,7 +3316,7 @@
+         string? frame = lease.Confirm(bridge.ClientGeneration, _positionEpoch, visibleScreen, key);
+         if (frame != null)
+         {
+-            if (ReferenceEquals(lease, _hudLease)) _hudConfirmedAt = Time.GetTicksMsec();
++            if (ReferenceEquals(lease, _hudLease)) ConfirmSpireMindHud(screen);
+             bridge.SendObserverState(lease.Connection, frame);
+         }
+         else
+--- a/spire-mentor-mod/SimHighlights.cs
++++ b/spire-mentor-mod/SimHighlights.cs
+@@ -99,6 +99,7 @@
+
+         /// <summary>The node for every other kind, resolved once.</summary>
+         public Control? Node;
++        public CardModel? GridCard;
+
+         public float Pad;
+         public Control? Visual;
+@@ -267,6 +268,7 @@
+                 ring.Node = decision != null && m.Key >= 0 && m.Key < decision.OptionNodes.Count
+                     ? decision.OptionNodes[m.Key]
+                     : null;
++                ring.GridCard = (ring.Node as NGridCardHolder)?.CardModel;
+                 ring.Pad = 6f;
+                 break;
+             case MarkKind.Skip:
+@@ -653,7 +655,8 @@
+                 ring.HandHolder = hand?.GetCardHolder(ring.Card) as NHandCardHolder;
+             anchor = ring.HandHolder?.CardNode ?? hand?.GetCard(ring.Card);
+         }
+-        if (anchor == null || !GodotObject.IsInstanceValid(anchor) || !anchor.IsVisibleInTree())
++        if (anchor == null || !GodotObject.IsInstanceValid(anchor) || !anchor.IsVisibleInTree() ||
++            (anchor is NGridCardHolder grid && !ReferenceEquals(grid.CardModel, ring.GridCard)))
+         {
+             SetSpireMindFrameVisibility(ring.Frame, false);
+             if (ring.Glow is { } glow && GodotObject.IsInstanceValid(glow))

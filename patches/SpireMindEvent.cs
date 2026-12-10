@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.Json;
+using System.Text.RegularExpressions;
 using Godot;
 using HarmonyLib;
 using MegaCrit.Sts2.Core.AutoSlay.Helpers;
@@ -21,6 +23,11 @@ namespace SpireMentor;
 
 internal static partial class SimScreenAdvice
 {
+    private static readonly JsonElement EventContracts =
+        JsonSerializer.Deserialize<JsonElement>(SpireMindEventContracts.Json);
+    private static readonly Regex EventParameter =
+        new(@"(?<!\{)\{([A-Za-z][A-Za-z0-9_]*)", RegexOptions.CultureInvariant);
+
     private static SimScreenDecision? DescribeObservedEvent(bool witnessOnly)
     {
         RunState? run = RunManager.Instance.DebugOnlyGetState();
@@ -32,8 +39,9 @@ internal static partial class SimScreenAdvice
             return null;
         var ev = live.LocalMutableEvent;
         if (!ReferenceEquals(EventRoomEventField?.GetValue(room), ev) ||
-            ev.Id.Entry is not ("BYRDONIS_NEST" or "DROWNING_BEACON" or "THE_LANTERN_KEY") ||
-            ev.IsFinished || ev.Description?.LocEntryKey is not { Length: > 0 } page)
+            ev.IsFinished || ev.Description?.LocEntryKey is not { Length: > 0 } page ||
+            !page.StartsWith(ev.Id.Entry + ".pages.", StringComparison.Ordinal) ||
+            !EventContracts.TryGetProperty(page, out var contract))
             return null;
 
         var options = new List<Dictionary<string, object?>>();
@@ -51,7 +59,8 @@ internal static partial class SimScreenAdvice
                 !option.Title.LocEntryKey.EndsWith(".title", StringComparison.Ordinal))
                 return null;
             string key = option.Title.LocEntryKey[..^6];
-            if (ReadEventTerms(key, option.Description) is not { } terms)
+            if (!contract.GetProperty("options").TryGetProperty(key, out var expected) ||
+                ReadEventTerms(key, option.Title, option.Description, expected) is not { } terms)
                 return null;
             string label = option.Title.GetFormattedText();
             options.Add(new()
@@ -112,63 +121,68 @@ internal static partial class SimScreenAdvice
         };
     }
 
-    // Export only parameters that occur in the corresponding pinned option
-    // description. Resolve an item to its registry identity only after its
-    // bound value matches the localized title actually displayed.
-    private static Dictionary<string, object>? ReadEventTerms(string key, LocString description)
-    {
-        if (description.LocEntryKey != key + ".description")
-            return null;
-        var terms = new Dictionary<string, object>();
-        bool observed = key switch
-        {
-            "BYRDONIS_NEST.pages.INITIAL.options.EAT" => Number("MaxHp"),
-            "BYRDONIS_NEST.pages.INITIAL.options.TAKE" =>
-                Item("Card", ModelDb.Card<ByrdonisEgg>().Title, ModelDb.Card<ByrdonisEgg>().Id.Entry),
-            "DROWNING_BEACON.pages.INITIAL.options.BOTTLE" =>
-                Item("Potion", ModelDb.Potion<GlowwaterPotion>().Title.GetFormattedText(), ModelDb.Potion<GlowwaterPotion>().Id.Entry),
-            "DROWNING_BEACON.pages.INITIAL.options.CLIMB" => Number("HpLoss") &&
-                Item("Relic", ModelDb.Relic<FresnelLens>().Title.GetFormattedText(), ModelDb.Relic<FresnelLens>().Id.Entry),
-            "THE_LANTERN_KEY.pages.INITIAL.options.RETURN_THE_KEY" => Number("Gold"),
-            "THE_LANTERN_KEY.pages.INITIAL.options.KEEP_THE_KEY" or
-            "THE_LANTERN_KEY.pages.KEEP_THE_KEY.options.FIGHT" => true,
-            _ => false,
-        };
-        return observed ? terms : null;
+    private static HashSet<string> VisibleEventParameters(LocString text) =>
+        EventParameter.Matches(text.GetRawText())
+            .Select(match => match.Groups[1].Value).ToHashSet(StringComparer.Ordinal);
 
-        bool Number(string name)
+    // Check the bound templates for the actual locale. Only variables
+    // rendered by this option's approved title or description cross the wire.
+    private static Dictionary<string, object>? ReadEventTerms(
+        string key, LocString title, LocString description, JsonElement expected)
+    {
+        if (!description.IsEmpty && description.LocEntryKey != key + ".description")
+            return null;
+        var titleParams = VisibleEventParameters(title);
+        var bodyParams = VisibleEventParameters(description);
+        var visible = titleParams.Concat(bodyParams).ToHashSet(StringComparer.Ordinal);
+        if (!visible.SetEquals(expected.EnumerateObject().Select(property => property.Name)))
+            return null;
+
+        var terms = new Dictionary<string, object>();
+        foreach (var parameter in expected.EnumerateObject())
         {
-            if (!description.Variables.TryGetValue(name, out object? raw))
-                return false;
+            object? Read(LocString template) =>
+                template.Variables.TryGetValue(parameter.Name, out var value)
+                    ? EventTerm(value, parameter.Value.GetString()) : null;
+            var observed = Read(titleParams.Contains(parameter.Name) ? title : description);
+            if (observed == null || titleParams.Contains(parameter.Name) &&
+                bodyParams.Contains(parameter.Name) && !Equals(observed, Read(description)))
+                return null;
+            terms.Add(parameter.Name, observed);
+        }
+        return terms;
+    }
+
+    private static object? EventTerm(object raw, string? type)
+    {
+        if (type == "int")
+        {
             var value = raw switch
             {
                 DynamicVar v when v is not StringVar => v.IntValue,
                 int n => n,
                 _ => -1,
             };
-            if (value < 0)
-                return false;
-            terms[name] = value;
-            return true;
+            return value >= 0 ? value : null;
         }
 
-        bool Item(string name, string title, string id)
+        string? title = type switch
         {
-            if (!description.Variables.TryGetValue(name, out object? raw))
-                return false;
-            string? observedTitle = raw switch
-            {
-                StringVar variable => variable.StringValue,
-                LocString loc => loc.GetFormattedText(),
-                string text => text,
-                _ => null,
-            };
-            if (observedTitle != title)
-                return false;
-            terms[name] = id;
-            return true;
-        }
+            "BYRDONIS_EGG" => ModelDb.Card<ByrdonisEgg>().Title,
+            "GLOWWATER_POTION" => ModelDb.Potion<GlowwaterPotion>().Title.GetFormattedText(),
+            "FRESNEL_LENS" => ModelDb.Relic<FresnelLens>().Title.GetFormattedText(),
+            _ => null,
+        };
+        string? observed = raw switch
+        {
+            StringVar variable => variable.StringValue,
+            LocString loc => loc.GetFormattedText(),
+            string text => text,
+            _ => null,
+        };
+        return title != null && observed == title ? type : null;
     }
+
 }
 
 [HarmonyPatch(typeof(NEventRoom), nameof(NEventRoom.OptionButtonClicked))]

@@ -14,7 +14,6 @@ use sts2_wire::{emit::run_manager as run_wire, graft};
 use super::{Context, engine, hud, model, observation};
 use crate::live::sim_observation;
 
-const NEST: &str = "BYRDONIS_NEST";
 const BEACON: &str = "DROWNING_BEACON";
 const LANTERN: &str = "THE_LANTERN_KEY";
 const KEEP: &str = "THE_LANTERN_KEY.pages.INITIAL.options.KEEP_THE_KEY.title";
@@ -44,13 +43,6 @@ fn frame(run: &RunManager, id: &str, later: bool) -> Value {
         "spiremind_power_visibility":1,"spiremind_allchar":1});
     raw["event_id"] = json!(id);
     let (page, options) = match (id, later) {
-        (NEST, false) => (
-            "INITIAL",
-            vec![
-                ("EAT", json!({"MaxHp":7})),
-                ("TAKE", json!({"Card":"BYRDONIS_EGG"})),
-            ],
-        ),
         (BEACON, false) => (
             "INITIAL",
             vec![
@@ -137,13 +129,190 @@ fn event_rejects_mismatched_offer_terms_and_cannot_relabel_an_equal_cost() {
     ] {
         let mut changed = raw.clone();
         changed["event_options"][0][field] = value;
-        let obs = observation::sanitize_live(&changed, Context::Event).unwrap();
+        let Ok(obs) = observation::sanitize_live(&changed, Context::Event) else {
+            continue;
+        };
         let rebuilt = engine::reconstruct(&obs).unwrap();
         assert!(engine::checked_actions(&obs, &rebuilt).is_err(), "{field}");
     }
     let mut hidden = raw.clone();
     hidden["event_options"][0]["terms"]["future_gold"] = json!(999);
     assert!(observation::sanitize_live(&hidden, Context::Event).is_err());
+}
+
+fn declared_frame(run: &RunManager, page: &str, profile: &Value) -> Value {
+    let mut raw = sim_observation::screen(run, Context::Map, &[]).unwrap();
+    raw.as_object_mut().unwrap().remove("nodes");
+    raw["advice_for"] = json!("event");
+    raw["capabilities"] = json!({"spiremind_event":1,"spiremind_native_current":1,
+        "spiremind_power_visibility":1,"spiremind_allchar":1});
+    raw["event_id"] = json!(page.split_once(".pages.").unwrap().0);
+    raw["event_page"] = json!(page);
+    raw["event_trail"] = profile["after"]
+        .as_str()
+        .map_or_else(|| json!([]), |key| json!([format!("{key}.title")]));
+    let infos = run_wire::event_option_infos(run);
+    let inputs = infos
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+        .rev()
+        .enumerate()
+        .map(|(index, (slot, info))| {
+            let key = info["loc_key"].as_str().unwrap();
+            let declared = profile["options"][key]
+                .as_object()
+                .unwrap_or_else(|| panic!("Undeclared native option {key} for {page}"));
+            let terms = declared
+                .iter()
+                .map(|(field, kind)| {
+                    let observed = if kind == "int" {
+                        info["vars"][field].clone()
+                    } else {
+                        kind.clone()
+                    };
+                    (field.clone(), observed)
+                })
+                .collect::<serde_json::Map<_, _>>();
+            json!({"index":index,"slot":slot,"key":key,"name":info["label"],"instance_id":100+slot,
+                "enabled":info["enabled"],"lethal":false,"terms":terms})
+        })
+        .collect::<Vec<_>>();
+    raw["event_options"] = json!(inputs);
+    raw
+}
+
+fn advance(run: &mut RunManager, profile: &Value) {
+    if let Some(after) = profile["after"].as_str() {
+        let infos = run_wire::event_option_infos(run);
+        let slot = infos
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|o| o["loc_key"] == after)
+            .unwrap();
+        let before = run.run_state.clone();
+        let actions = run_wire::available_actions(run);
+        assert!(
+            actions
+                .as_array()
+                .unwrap()
+                .contains(&json!({"action":"event_choice","idx":slot}))
+        );
+        let _ = run.take_action(RunAction::EventChoice { idx: slot });
+        assert_eq!(before.rng, run.run_state.rng);
+        assert_eq!(before.gold, run.run_state.gold);
+        assert_eq!(before.current_hp, run.run_state.current_hp);
+        assert_eq!(before.max_hp, run.run_state.max_hp);
+        assert_eq!(before.master_deck, run.run_state.master_deck);
+        assert_eq!(before.relics, run.run_state.relics);
+        assert_eq!(before.potions, run.run_state.potions);
+    }
+}
+
+#[test]
+fn event_declared_pages_match_the_pinned_registry_and_templates() {
+    let _scope = Scope::enter(model::BUILD);
+    let descriptions: Value = serde_json::from_str(include_str!(
+        "../../../.local/upstream/sts2-pycli/localization_eng_v0.111.0/events.json"
+    ))
+    .unwrap();
+    let mut failures = Vec::new();
+    let matrix = include_str!("../../../docs/research/sm04-event-coverage.md");
+    let covered = matrix
+        .lines()
+        .filter(|line| line.starts_with("| `"))
+        .count();
+    assert_eq!(covered, sts2_core::EventId::all().len());
+    for event in sts2_core::EventId::all() {
+        assert!(
+            matrix
+                .lines()
+                .any(|line| line.starts_with(&format!("| `{event:?}` |"))),
+            "Missing {event:?} in the event registry report"
+        );
+    }
+    for (page, profile) in crate::live::event::contracts().as_object().unwrap() {
+        let id = page.split_once(".pages.").unwrap().0;
+        if let Err(failure) = std::panic::catch_unwind(|| {
+            assert!(descriptions[page].is_string(), "{page}");
+            for (key, terms) in profile["options"].as_object().unwrap() {
+                let title = format!("{key}.title");
+                let body = format!("{key}.description");
+                assert!(descriptions[&title].is_string(), "{title}");
+                let placeholders = [&title, &body]
+                    .into_iter()
+                    .flat_map(|key| descriptions[key].as_str().unwrap_or("").split('{').skip(1))
+                    .map(|term| {
+                        term.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                            .next()
+                            .unwrap()
+                    })
+                    .filter(|term| !term.is_empty())
+                    .collect::<std::collections::BTreeSet<_>>();
+                assert_eq!(
+                    placeholders,
+                    terms
+                        .as_object()
+                        .unwrap()
+                        .keys()
+                        .map(String::as_str)
+                        .collect(),
+                    "{key}"
+                );
+            }
+            let mut reference = native_event(CharacterId::Ironclad, id);
+            advance(&mut reference, profile);
+            let observation = observation::sanitize_live(
+                &declared_frame(&reference, page, profile),
+                Context::Event,
+            )
+            .unwrap();
+            let rebuilt = engine::reconstruct(&observation).unwrap();
+            let (rows, _) = engine::checked_actions(&observation, &rebuilt)
+                .unwrap_or_else(|e| panic!("{page}: {}", e.message));
+            assert_eq!(rows, run_wire::available_actions(&reference));
+        }) {
+            failures.push((page, failure));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "failed pages: {:?}",
+        failures.iter().map(|(page, _)| page).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+#[ignore = "requires both pinned original weights"]
+fn neow_model_smoke_uses_the_native_offer_graft_and_its_own_decision_type() {
+    let _scope = Scope::enter(model::BUILD);
+    let mut models = model::LiveModels::new(model::load(&model::default_weights()).unwrap(), None);
+    for &hero in sts2_e2e::env::characters_for(model::BUILD) {
+        let net = models.selected(hero).unwrap();
+        let mut original = native_event(hero, "NEOW");
+        let preview = run_wire::neow_offers(&original).unwrap();
+        let mut replica = original.clone();
+        graft::set_neow_offers(&mut replica, &preview.0, &preview.1, &preview.2).unwrap();
+        assert_eq!(run_wire::neow_offers(&replica).unwrap(), preview);
+        let Next::Decision(expected) = Driver::new(0).peek(&mut original) else {
+            panic!("Neow");
+        };
+        assert_eq!(expected.dtype, sts2_e2e::contracts::dt::NEOW);
+        let Next::Decision(found) = Driver::new(0).peek(&mut replica) else {
+            panic!("grafted Neow");
+        };
+        assert_eq!(found.actions, expected.actions);
+        assert_eq!(found.classes, expected.classes);
+        let a = model::policy_tokens(net, &found, &replica, &mut TokCache::new()).unwrap();
+        let b = model::policy_tokens(net, &expected, &original, &mut TokCache::new()).unwrap();
+        assert!(a == b, "{hero:?}");
+        assert_eq!(
+            model::forward(net, &found, &a.into()).unwrap().0,
+            model::forward(net, &expected, &b.into()).unwrap().0
+        );
+    }
 }
 
 #[test]
@@ -153,13 +322,24 @@ fn event_model_smoke_all_heroes_match_exact_native_pages() {
     let mut models = model::LiveModels::new(model::load(&model::default_weights()).unwrap(), None);
     for &hero in sts2_e2e::env::characters_for(model::BUILD) {
         let net = models.selected(hero).unwrap();
-        for id in [NEST, BEACON, LANTERN] {
+        for (page, profile) in crate::live::event::contracts().as_object().unwrap() {
+            let id = page.split_once(".pages.").unwrap().0;
             let mut original = native_event(hero, id);
-            let raw = frame(&original, id, false);
-            let obs = observation::sanitize_live(&raw, Context::Event).unwrap();
+            advance(&mut original, profile);
+            let raw = declared_frame(&original, page, profile);
+            let obs = observation::sanitize_live(&raw, Context::Event)
+                .unwrap_or_else(|e| panic!("{hero:?} {page}: {}", e.message));
             let mut rebuilt = engine::reconstruct(&obs).unwrap();
             let (rows, actions) = engine::checked_actions(&obs, &rebuilt)
-                .unwrap_or_else(|e| panic!("{hero:?} {id}: {}", e.message));
+                .unwrap_or_else(|e| panic!("{hero:?} {page}: {}", e.message));
+            if actions.len() == 1 {
+                assert_eq!(
+                    engine::advise(net, &obs).unwrap()["status"],
+                    "forced",
+                    "{page}"
+                );
+                continue;
+            }
             let found = engine::checked_decision(&obs, &mut rebuilt, &rows).unwrap();
             let Next::Decision(expected) = Driver::new(0).peek(&mut original) else {
                 panic!("{id}");
@@ -170,10 +350,23 @@ fn event_model_smoke_all_heroes_match_exact_native_pages() {
                 model::policy_tokens(net, &found, &rebuilt, &mut TokCache::new()).unwrap();
             let expected_row =
                 model::policy_tokens(net, &expected, &original, &mut TokCache::new()).unwrap();
-            assert!(live_row == expected_row, "{hero:?} {id} token parity");
-            let (want, _) = model::forward(net, &expected, &expected_row.into()).unwrap();
+            assert!(live_row == expected_row, "{hero:?} {page} token parity");
+            let (want, _) = model::forward(net, &expected, &expected_row.clone().into()).unwrap();
             let (got, _) = model::forward(net, &found, &live_row.into()).unwrap();
             assert_eq!(got, want);
+            for seed in [411, 9031] {
+                let mut alternate = rebuilt.clone();
+                alternate.run_state.rng =
+                    sts2_core::run_rng_set::RunRngSet::new_for(model::BUILD, seed);
+                let fresh = engine::checked_decision(&obs, &mut alternate, &rows).unwrap();
+                let row =
+                    model::policy_tokens(net, &fresh, &alternate, &mut TokCache::new()).unwrap();
+                assert!(
+                    row == expected_row,
+                    "{hero:?} {page} uses a hidden event roll"
+                );
+                assert_eq!(model::forward(net, &fresh, &row.into()).unwrap().0, want);
+            }
             let mut future = raw.clone();
             future["seed"] = json!("NOT_THE_SAME");
             future["rng"] = json!({"event":99});
