@@ -310,13 +310,15 @@ pub(super) fn combat_from(rm: &RunManager, cs: &CombatState, actions: &Value) ->
             .ok_or_else(|| projection("Missing enemy species"))?
             .python_name();
         let alive = e.current_hp > 0;
-        let visible_revive = !alive
-            && rows(&wire["encounter"][i]["powers"])
-                .iter()
-                .any(|p| p["name"] == "ILLUSION")
-            && rows(&telegraphs[i]).len() == 1
-            && telegraphs[i][0]["kind"] == "Heal";
-        let intents = if alive || visible_revive {
+        let enemy_powers = rows(&wire["encounter"][i]["powers"]);
+        let shown = rows(&telegraphs[i]);
+        let visible_illusion = enemy_powers.iter().any(|p| p["name"] == "ILLUSION")
+            && shown.len() == 1
+            && shown[0]["kind"] == "Heal";
+        let visible_respawn = e.species == Some(sts2_core::MonsterKind::TestSubject)
+            && enemy_powers.iter().any(|p| p["name"] == "ADAPTABLE")
+            && shown.iter().any(|intent| intent["kind"] == "Heal");
+        let intents = if alive || visible_illusion || visible_respawn {
             rows(&telegraphs[i])
                 .iter()
                 .map(|intent| {
@@ -422,7 +424,8 @@ pub(super) fn screen(
     actions: &[Value],
 ) -> Result<Value> {
     use crate::contract::Context::{
-        CardReward, Combat, CombatChoice, Event, Map, RestSite, RestUpgrade, Shop, ShopRemoval,
+        CardReward, Combat, CombatChoice, Event, Map, RestSite, RestUpgrade, RunOffer, Shop,
+        ShopRemoval,
     };
     let run = &rm.run_state;
     let belt: Vec<_> =
@@ -522,7 +525,7 @@ pub(super) fn screen(
         }
         Combat => return Err(projection("Combat needs the native board projector")),
         Shop | ShopRemoval => return Err(projection("Merchant needs its own witness projector")),
-        RestSite | RestUpgrade | Event | CombatChoice => {
+        RestSite | RestUpgrade | Event | CombatChoice | RunOffer => {
             return Err(projection("This surface needs its own witness projector"));
         }
     }

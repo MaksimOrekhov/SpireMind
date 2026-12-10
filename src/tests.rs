@@ -263,7 +263,8 @@ fn model_smoke_real_inference_and_observation_boundary() {
                 | Context::RestSite
                 | Context::RestUpgrade
                 | Context::Event
-                | Context::CombatChoice => {
+                | Context::CombatChoice
+                | Context::RunOffer => {
                     unreachable!("SM-01 contexts only");
                 }
             }

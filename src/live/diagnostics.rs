@@ -345,7 +345,8 @@ pub fn record(
                 | Context::RestSite
                 | Context::RestUpgrade
                 | Context::Event
-                | Context::CombatChoice,
+                | Context::CombatChoice
+                | Context::RunOffer,
             )
             | None => Value::Null,
         };

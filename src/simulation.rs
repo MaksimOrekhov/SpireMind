@@ -103,7 +103,8 @@ impl Samples {
                 | Context::RestSite
                 | Context::RestUpgrade
                 | Context::Event
-                | Context::CombatChoice,
+                | Context::CombatChoice
+                | Context::RunOffer,
             )
             | Err(_) => {}
         }

@@ -612,10 +612,10 @@ fn run_state(value: &Value, context: Context) -> Result<Value> {
             "A standard solo run is required and other characters need native-current for combat",
         ));
     }
-    if !super::supported_ascension(number(&run, "ascension", 10)?) {
+    if !super::supported_ascension(number(&run, "ascension", u8::MAX.into())?) {
         return Err(Failure::new(
             "unsupported_ascension",
-            "Only A0–A3 and A10 are admitted by this bridge",
+            "This bridge admits A0–A5, A7–A8 and A10",
         ));
     }
     number(&run, "gold", 100_000)?;
@@ -650,6 +650,7 @@ pub fn context(value: &Value) -> Result<Context> {
         "rest_upgrade" => Ok(Context::RestUpgrade),
         "event" => Ok(Context::Event),
         "combat_choice" => Ok(Context::CombatChoice),
+        "run_offer" => Ok(Context::RunOffer),
         _ => Err(Failure::new(
             "unsupported_state",
             "The live advisor does not support this screen",
@@ -670,6 +671,16 @@ pub(super) fn sanitize_live(raw: &Value, context: Context) -> Result<Observation
         return Err(Failure::new(
             "combat_choice_producer_required",
             "Combat choices require the versioned native choice producer",
+        ));
+    }
+    if context == Context::RunOffer
+        && (raw["capabilities"][super::rewards::CAPABILITY] != 1
+            || raw["capabilities"][super::native_current::CAPABILITY]
+                != super::native_current::VERSION)
+    {
+        return Err(Failure::new(
+            "run_offer_producer_required",
+            "Additional rewards require the versioned native offer producer",
         ));
     }
     if matches!(context, Context::Shop | Context::ShopRemoval)
@@ -764,7 +775,7 @@ fn project(
     }
     let mut b = object(
         raw,
-        "type advice_for state_id request_id game_version mod_version player_count act act_name floor current_room run_state map surface nodes cards can_skip player hand draw_pile discard_pile exhaust_pile play_pile draw_pile_count discard_pile_count exhaust_pile_count enemies potions available_actions round room_type encounter_id allies orbs orb_capacity pets combat turn shop_slots removal_cards shop_gold can_cancel_removal removal_price rest_options rest_taken rest_cards rest_can_leave rest_can_cancel event_id event_page event_options event_trail",
+        "type advice_for state_id request_id game_version mod_version player_count act act_name floor current_room run_state map surface nodes cards can_skip player hand draw_pile discard_pile exhaust_pile play_pile draw_pile_count discard_pile_count exhaust_pile_count enemies potions available_actions round room_type encounter_id allies orbs orb_capacity pets combat turn shop_slots removal_cards shop_gold can_cancel_removal removal_price rest_options rest_taken rest_cards rest_can_leave rest_can_cancel event_id event_page event_options event_trail offer_kind offer_source run_offers offered_potion",
         "seed seedless seedless_seed rng coop_rng combat_log capabilities brain language forecast encounter_queue event_queue",
         "advice_request",
     )?;
@@ -950,6 +961,7 @@ fn project(
         Context::Shop | Context::ShopRemoval => super::shop::project(&mut b, context)?,
         Context::RestSite | Context::RestUpgrade => super::rest::project(&mut b, context)?,
         Context::Event => super::event::project(&mut b)?,
+        Context::RunOffer => super::rewards::project(&mut b)?,
         Context::CombatChoice => unreachable!("combat choice has a separate projection"),
     }
     // The fields above allow the pinned shared envelope. Remove fields from
@@ -968,6 +980,7 @@ fn project(
             "rest_options rest_taken rest_cards rest_can_leave rest_can_cancel"
         }
         Context::Event => "event_id event_page event_options event_trail",
+        Context::RunOffer => "offer_kind offer_source run_offers offered_potion",
         Context::CombatChoice => unreachable!("combat choice has a separate projection"),
     };
     b.as_object_mut().unwrap().retain(|k, _| {

@@ -389,6 +389,7 @@ impl Cohort {
                 Context::RestUpgrade => "rest_upgrade",
                 Context::Event => "event",
                 Context::CombatChoice => "combat_choice",
+                Context::RunOffer => "run_offer",
             })
             .or_default()
             .add(outcome);

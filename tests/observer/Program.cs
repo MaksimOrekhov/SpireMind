@@ -208,6 +208,15 @@ Check(combatChoiceKey != SpireMindCurrent.CombatChoiceKey(101, combatChoiceScree
 combatChoiceScreen["cards"] = new[] { 16 };
 Check(combatChoiceKey != SpireMindCurrent.CombatChoiceKey(100, combatChoiceScreen), "a changed offer retires the old choice");
 Check(SpireMindCurrent.ScreenKey("combat_choice", combatChoiceKey, new()) is null, "closed combat choice cannot confirm");
+var rewardOffer = new Dictionary<string, object> { ["offer_kind"] = "relic", ["offer_source"] = "boss",
+    ["run_offers"] = new[] { 21, 22, 23 } };
+string runOfferKey = SpireMindCurrent.RunOfferKey(rewardOffer, new { Floor = 14 });
+Check(SpireMindCurrent.ScreenKey("run_offer", runOfferKey, rewardOffer) == runOfferKey,
+    "native offer can confirm by witness");
+rewardOffer["run_offers"] = new[] { 22, 21, 23 };
+Check(SpireMindCurrent.RunOfferKey(rewardOffer, new { Floor = 14 }) != runOfferKey,
+    "offer order change invalidates the native offer");
+Check(SpireMindCurrent.ScreenKey("run_offer", runOfferKey, new()) is null, "closed native offer cannot confirm");
 
 var eventState = new Dictionary<string, object>
 {
@@ -255,6 +264,8 @@ foreach ((string context, string item) in new[]
     ("rest_site", """{"display_kind":"rest_leave"}"""),
     ("rest_upgrade", """{"display_kind":"rest_upgrade_pick","offer_index":1,"instance_id":13,"card_id":"BASH"}"""),
     ("combat_choice", """{"display_kind":"combat_choice_pick","offer_index":1,"instance_id":13,"card_id":"BASH"}"""),
+    ("combat_choice", """{"display_kind":"combat_choice_confirm"}"""),
+    ("run_offer", """{"display_kind":"run_offer","offer_index":1,"instance_id":22,"item_id":"ANCHOR"}"""),
     ("event", """{"display_kind":"event_option","offer_index":0,"instance_id":12,"item_id":"THE_LANTERN_KEY.pages.KEEP_THE_KEY.options.FIGHT"}"""),
 })
 {

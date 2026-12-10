@@ -80,7 +80,7 @@ internal sealed partial class SimAdvisor
     private void ConfirmSpireMindHud(SimScreenDecision? screen)
     {
         _hudConfirmedAt = Time.GetTicksMsec();
-        if (_hudCurrent?.Packet is not { Context: "shop_removal" or "rest_upgrade",
+        if (_hudCurrent?.Packet is not { Context: "shop_removal" or "rest_upgrade" or "combat_choice",
                 Suggestions.Length: > 0 } packet || screen == null ||
             packet.Suggestions[0].OfferIndex is not int index || index >= screen.OptionNodes.Count)
             return;
@@ -237,14 +237,22 @@ internal sealed partial class SimAdvisor
         "shop_removal" or "rest_upgrade" => !SimRoomNodes.MapOpen() && _hudLease?.Screen is CanvasItem removal &&
             GodotObject.IsInstanceValid(removal) && removal.IsVisibleInTree() &&
             SimScreenAdvice.SpireMindRewardIsTop(removal),
-        "combat_choice" => !SimRoomNodes.MapOpen() && !SimRoomNodes.OverlayUp() &&
-            _hudLease?.Screen is NPlayerHand hand && SimScreenAdvice.IsSpireMindCombatChoiceActive(hand),
+        "combat_choice" => !SimRoomNodes.MapOpen() && (_hudLease?.Screen switch
+        {
+            NPlayerHand hand => !SimRoomNodes.OverlayUp() && SimScreenAdvice.IsSpireMindCombatChoiceActive(hand),
+            CanvasItem grid => GodotObject.IsInstanceValid(grid) && grid.IsVisibleInTree() &&
+                SimScreenAdvice.SpireMindRewardIsTop(grid) && SpireMindCombatChoicePlay.Current() != null,
+            _ => false,
+        }),
         "rest_site" => !SimRoomNodes.MapOpen() && !SimRoomNodes.OverlayUp() &&
             _hudLease?.Screen is NRestSiteRoom rest && GodotObject.IsInstanceValid(rest) &&
             rest.IsVisibleInTree(),
         "event" => !SimRoomNodes.MapOpen() && !SimRoomNodes.OverlayUp() &&
             _hudLease?.Screen is NEventRoom ev && GodotObject.IsInstanceValid(ev) &&
             ev.IsVisibleInTree(),
+        "run_offer" => !SimRoomNodes.MapOpen() && _hudLease?.Screen is CanvasItem offer &&
+            GodotObject.IsInstanceValid(offer) && offer.IsVisibleInTree() &&
+            (offer is NEventRoom ? !SimRoomNodes.OverlayUp() : SimScreenAdvice.SpireMindRewardIsTop(offer)),
         _ => false,
     };
 }
@@ -518,13 +526,64 @@ internal sealed partial class SimHud
                 var pickRow = SpireMindOptions(screen, "cards").FirstOrDefault(row =>
                     Equals(row["index"], choiceIndex) && Equals(row["id"], item.CardId) &&
                     Equals(row["instance_id"], item.InstanceId));
-                if (pickRow == null || !VisibleSpireMindOption(screen, choiceIndex) ||
-                    screen.OptionNodes[choiceIndex] is not NHandCardHolder { CardNode.Model: { } choiceCard } ||
-                    SpireMindCurrent.HandInstance(choiceCard) != item.InstanceId)
+                if (pickRow == null)
                     return false;
-                label = (screen.State["choice_kind"] as string == "upgrade"
-                    ? SpireMindText("Upgrade ", "Улучшить ") : SpireMindText("Exhaust ", "Сжечь ")) + choiceCard.Title;
+                string verb = (screen.State["choice_kind"] as string) switch
+                {
+                    "upgrade" => SpireMindText("Upgrade ", "Улучшить "),
+                    "exhaust" => SpireMindText("Exhaust ", "Сжечь "),
+                    "discard" => SpireMindText("Discard ", "Сбросить "),
+                    "return" => SpireMindText("Return to hand: ", "Вернуть в руку "),
+                    "put_back" => SpireMindText("Put on top: ", "Положить наверх "),
+                    "retain" => SpireMindText("Retain ", "Сохранить "),
+                    _ => "",
+                };
+                label = verb + pickRow["name"];
+                if (!VisibleSpireMindOption(screen, choiceIndex))
+                    return true;
+                var choiceCard = screen.OptionNodes[choiceIndex] switch
+                {
+                    NHandCardHolder holder => holder.CardNode?.Model,
+                    NGridCardHolder holder => holder.CardModel,
+                    _ => null,
+                };
+                if (choiceCard == null || SpireMindCurrent.HandInstance(choiceCard) != item.InstanceId)
+                    return false;
                 key = choiceIndex;
+                kind = MarkKind.ScreenOption;
+                break;
+            case "combat_choice_confirm" when screen?.AdviceFor == "combat_choice":
+                if (screen.State.GetValueOrDefault("can_confirm") is not true ||
+                    screen.SkipNode is not { } confirmPick || !GodotObject.IsInstanceValid(confirmPick) ||
+                    !confirmPick.IsVisibleInTree())
+                    return false;
+                label = Equals(screen.State["selected_count"], 0)
+                    ? SpireMindText("Skip selection", "Пропустить выбор")
+                    : SpireMindText("Confirm selection", "Подтвердить выбор");
+                kind = MarkKind.Skip;
+                key = 0;
+                break;
+            case "run_offer" when screen?.AdviceFor == "run_offer" && item.OfferIndex is int offerIndex:
+                var offerRow = SpireMindOptions(screen, "run_offers").FirstOrDefault(row =>
+                    Equals(row["index"], offerIndex) && Equals(row["instance_id"], item.InstanceId));
+                if (offerRow == null || !Equals(offerRow["id"], item.ItemId))
+                    return false;
+                label = (string)offerRow["name"]!;
+                if (screen.State["offer_kind"] as string == "potion_swap")
+                {
+                    if (item.Slot is not int offerSlot)
+                        return true;
+                    if (!Equals(offerRow.GetValueOrDefault("slot"), offerSlot) ||
+                        offerSlot >= player.PotionSlots.Count ||
+                        player.PotionSlots[offerSlot]?.Id.Entry != item.ItemId)
+                        return false;
+                    key = offerSlot;
+                    kind = MarkKind.Potion;
+                    break;
+                }
+                if (!VisibleSpireMindOption(screen, offerIndex))
+                    return false;
+                key = offerIndex;
                 kind = MarkKind.ScreenOption;
                 break;
             default:

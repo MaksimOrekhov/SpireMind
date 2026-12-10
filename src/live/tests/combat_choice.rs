@@ -1,13 +1,13 @@
 use serde_json::{Value, json};
 use sts2_core::run_manager::{RunAction, RunManager};
 use sts2_core::{
-    CardUid,
+    CardUid, CharacterId,
     cards::{Card, CardId},
 };
 use sts2_e2e::{
     build::Scope,
     contracts::dt,
-    env::{Driver, Next, combat_to_rm, take_run_action},
+    env::{ApplyKind, Driver, Next, combat_to_rm, new_run_for, take_run_action},
 };
 use sts2_wire::{emit::pending_choice, emit::run_manager as run_wire};
 
@@ -19,7 +19,15 @@ use crate::live::{
 
 fn before_play(source: CardId, upgraded: bool) -> (RunManager, Vec<CardUid>) {
     let obs = native_current::sanitize(&native_board()).unwrap();
-    let mut run = engine::reconstruct(&obs).unwrap();
+    before_play_from(engine::reconstruct(&obs).unwrap(), source, upgraded, false)
+}
+
+fn before_play_from(
+    mut run: RunManager,
+    source: CardId,
+    upgraded: bool,
+    discard: bool,
+) -> (RunManager, Vec<CardUid>) {
     let state = run.combat.as_mut().unwrap();
     state.player.energy = 3;
     state.player.hand.clear();
@@ -44,7 +52,11 @@ fn before_play(source: CardId, upgraded: bool) -> (RunManager, Vec<CardUid>) {
             sts2_core::build_card_for_version(id, index == 0 && upgraded, model::BUILD).unwrap();
         card.uid = uid;
         state.cards.push(card);
-        state.player.hand.push(uid);
+        if discard && index > 0 {
+            state.player.discard.push(uid);
+        } else {
+            state.player.hand.push(uid);
+        }
         uid
     })
     .collect();
@@ -60,11 +72,53 @@ fn play(run: &mut RunManager) {
 
 fn observed(source: CardId, upgraded: bool, kind: &str) -> (Value, RunManager) {
     let (mut original, _) = before_play(source, upgraded);
+    observed_play(&mut original, kind, false, false, 1)
+}
+
+fn observed_play(
+    original: &mut RunManager,
+    kind: &str,
+    discard: bool,
+    targeted: bool,
+    version: u8,
+) -> (Value, RunManager) {
     let mut before =
-        advisor_experiment::allchar_frame(&original, original.combat.as_ref().unwrap()).unwrap();
+        advisor_experiment::allchar_frame(original, original.combat.as_ref().unwrap()).unwrap();
     before["state_id"] = json!(101);
     let hand = before["hand"].as_array().unwrap().clone();
-    play(&mut original);
+    let fight = original.combat.as_ref().unwrap();
+    let target = targeted.then(|| fight.active_enemy_uids()[0]);
+    if discard {
+        for (row, uid) in before["discard_pile"]["cards"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .zip(&fight.player.discard)
+        {
+            row["instance_id"] = json!(u64::from(uid.get()) + 1);
+        }
+    }
+    let mut candidates = hand.clone();
+    if discard {
+        candidates.extend(
+            before["discard_pile"]["cards"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .cloned(),
+        );
+    }
+    let target_index = target.map(|uid| {
+        fight
+            .enemy_uids
+            .iter()
+            .position(|&enemy| enemy == uid)
+            .unwrap() as u32
+    });
+    let _ = original.take_action(RunAction::PlayCard {
+        hand_idx: 0,
+        target: target_index,
+    });
     let fight = original.combat.as_ref().unwrap();
     let pc = fight.pending_choice.as_ref().unwrap();
     let player =
@@ -75,7 +129,7 @@ fn observed(source: CardId, upgraded: bool, kind: &str) -> (Value, RunManager) {
         .rev()
         .enumerate()
         .map(|(index, option)| {
-            let found = hand
+            let found = candidates
                 .iter()
                 .find(|row| row["instance_id"] == u64::from(option.card_uid.unwrap().get()) + 1)
                 .unwrap();
@@ -94,18 +148,174 @@ fn observed(source: CardId, upgraded: bool, kind: &str) -> (Value, RunManager) {
         })
         .collect::<Vec<_>>();
     let raw = json!({
-        "type":"advice_request", "advice_for":"combat_choice", "choice_version":1,
+        "type":"advice_request", "advice_for":"combat_choice", "choice_version":version,
         "state_id":102, "request_id":"a2", "game_version":before["game_version"], "mod_version":before["mod_version"],
         "act":before["act"], "floor":before["floor"], "player_count":1, "run_state":before["run_state"],
-        "capabilities":{"spiremind_combat_choice":1,"spiremind_native_current":1,"spiremind_power_visibility":1},
-        "source":{"id":hand[0]["id"],"instance_id":hand[0]["instance_id"],"upgrade_level":hand[0]["upgrade_level"]},
-        "choice_kind":kind, "min_select":1,"max_select":1,"selected_count":0,"can_cancel":false,
+        "capabilities":{"spiremind_combat_choice":version,"spiremind_native_current":1,"spiremind_power_visibility":1,
+            "spiremind_allchar":1},
+        "source":{"id":hand[0]["id"],"instance_id":hand[0]["instance_id"],"upgrade_level":hand[0]["upgrade_level"],
+            "target_id":target.map(|uid| uid.get())},
+        "choice_kind":kind, "min_select":pc.min_select,"max_select":pc.max_select,"selected_count":0,"can_cancel":false,
+        "selected":[],"can_confirm":pc.min_select == 0,
         "cards":cards, "current":{"hand":fight.player.hand.iter().map(|uid| u64::from(uid.get()) + 1).collect::<Vec<_>>(),
             "draw_count":fight.player.draw.len(),"discard_count":fight.player.discard.len(),"exhaust_count":fight.player.exhaust.len(),
-            "enemies":enemies,"hp":player.current_hp,"block":player.block,"energy":fight.player.energy,"stars":fight.player.stars},
+            "enemies":enemies,"hp":player.current_hp,"block":player.block,"energy":fight.player.energy,"stars":fight.player.stars,
+            "stable_features":true},
         "before":before
     });
-    (raw, original)
+    (raw, original.clone())
+}
+
+#[test]
+#[ignore = "requires original AllChar weights"]
+fn combat_choice_multi_model_smoke_tracks_partial_selection_and_empty_confirmation() {
+    let _scope = Scope::enter(model::BUILD);
+    let mut models = model::LiveModels::new(model::load(&model::default_weights()).unwrap(), None);
+    let net = models.selected(CharacterId::Silent).unwrap();
+    for (card, kind, optional) in [
+        (CardId::HiddenDaggers, "discard", false),
+        (CardId::Purity, "exhaust", true),
+    ] {
+        let (mut original, _) =
+            before_play_from(real_opening(CharacterId::Silent), card, false, false);
+        let (mut raw, mut oracle) = observed_play(&mut original, kind, false, false, 2);
+        for selected_count in [0, 1] {
+            if selected_count == 1 {
+                let selected =
+                    raw["cards"].as_array_mut().unwrap().pop().unwrap()["instance_id"].clone();
+                raw["selected"] = json!([selected]);
+                raw["selected_count"] = json!(1);
+                let _ = oracle.take_action(RunAction::CombatResolveChoice { option: Some(0) });
+            }
+            let obs = combat_choice::sanitize(&raw).unwrap();
+            let (mut candidate, _, legal) =
+                combat_choice::prepare(&obs).unwrap_or_else(|e| panic!("{card:?}: {}", e.message));
+            assert_eq!(
+                legal
+                    .iter()
+                    .any(|a| a["action"]["kind"] == "combat_choice_confirm"),
+                optional
+            );
+            assert_eq!(legal.len(), 3 - selected_count + usize::from(optional));
+            let Next::Decision(expected) = Driver::new(0).peek(&mut oracle) else {
+                panic!("no native multi choice")
+            };
+            let Next::Decision(actual) = Driver::new(0).peek(&mut candidate) else {
+                panic!("no restored multi choice")
+            };
+            let reference = model::observed_combat_row(net, &expected, &oracle).unwrap();
+            let actual_row = model::observed_combat_row(net, &actual, &candidate).unwrap();
+            assert_eq!(expected.actions, actual.actions);
+            assert_eq!(expected.classes, actual.classes);
+            assert_eq!(reference, actual_row);
+            assert_eq!(
+                model::forward(net, &expected, &reference).unwrap().0,
+                model::forward(net, &actual, &actual_row).unwrap().0
+            );
+        }
+        raw["can_confirm"] = json!(!optional);
+        let obs = combat_choice::sanitize(&raw).unwrap();
+        assert!(combat_choice::prepare(&obs).is_err());
+    }
+}
+
+fn real_opening(character: CharacterId) -> RunManager {
+    let mut run = new_run_for(641120, character, 0);
+    let mut driver = Driver::new(641120);
+    for _ in 0..40 {
+        let (action, kind) = match driver.peek(&mut run) {
+            Next::Decision(d) => d.member_action(0).unwrap(),
+            Next::Forced(f) => (f.action, f.kind),
+            Next::Terminal(t) => panic!("Unexpected ending: {:?}", t.error),
+        };
+        if kind == ApplyKind::Combat {
+            return run;
+        }
+        driver.apply(&mut run, &action, kind).unwrap();
+    }
+    panic!("No native combat");
+}
+
+#[test]
+#[ignore = "requires original Ironclad and AllChar checkpoints"]
+fn combat_choice_expanded_model_smoke_uses_hand_and_visible_pile_sources() {
+    let _scope = Scope::enter(model::BUILD);
+    let mut models = model::LiveModels::new(model::load(&model::default_weights()).unwrap(), None);
+    for (hero, source, kind, discard, targeted) in [
+        (
+            CharacterId::Ironclad,
+            CardId::Brand,
+            "exhaust",
+            false,
+            false,
+        ),
+        (
+            CharacterId::Ironclad,
+            CardId::Headbutt,
+            "put_back",
+            true,
+            true,
+        ),
+        (
+            CharacterId::Silent,
+            CardId::Survivor,
+            "discard",
+            false,
+            false,
+        ),
+        (CharacterId::Defect, CardId::Hologram, "return", true, false),
+        (
+            CharacterId::Regent,
+            CardId::CosmicIndifference,
+            "put_back",
+            true,
+            false,
+        ),
+        (
+            CharacterId::Necrobinder,
+            CardId::Graveblast,
+            "return",
+            true,
+            true,
+        ),
+        (
+            CharacterId::Necrobinder,
+            CardId::Snap,
+            "retain",
+            false,
+            true,
+        ),
+    ] {
+        let (mut run, _) = before_play_from(real_opening(hero), source, false, discard);
+        let (raw, mut oracle) = observed_play(&mut run, kind, discard, targeted, 2);
+        let obs = combat_choice::sanitize(&raw).unwrap();
+        let net = models.selected(hero).unwrap();
+        let (mut candidate, _, _) = combat_choice::prepare(&obs)
+            .unwrap_or_else(|e| panic!("{hero:?} {source:?}: {}", e.message));
+        let Next::Decision(expected) = Driver::new(0).peek(&mut oracle) else {
+            panic!("missing oracle decision")
+        };
+        let Next::Decision(actual) = Driver::new(0).peek(&mut candidate) else {
+            panic!("missing reconstructed decision")
+        };
+        assert_eq!(expected.actions, actual.actions);
+        assert_eq!(expected.classes, actual.classes);
+        let expected_row = model::observed_combat_row(net, &expected, &oracle).unwrap();
+        let actual_row = model::observed_combat_row(net, &actual, &candidate).unwrap();
+        let differences =
+            crate::live::compatibility::different_token_fields(&expected_row, &actual_row);
+        assert!(
+            expected_row == actual_row,
+            "{hero:?} {source:?}: {differences:?}"
+        );
+        assert_eq!(
+            model::forward(net, &expected, &expected_row).unwrap().0,
+            model::forward(net, &actual, &actual_row).unwrap().0
+        );
+        let mut changed = raw;
+        changed["current"]["stable_features"] = json!(false);
+        assert!(combat_choice::sanitize(&changed).is_err());
+    }
 }
 
 #[test]

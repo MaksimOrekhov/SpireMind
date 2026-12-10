@@ -1,0 +1,38 @@
+--- a/spire-mentor-mod/SimScreenAdvice.cs
++++ b/spire-mentor-mod/SimScreenAdvice.cs
+@@ -237,9 +237,12 @@
+                 NCardGridSelectionScreen grid => (SpireMindCurrentSchema.HudEnabled
+                     ? DescribeObservedCombatPileChoice(grid, mapWitnessOnly) ?? DescribeObservedShopRemoval(grid, mapWitnessOnly) ??
+                     DescribeObservedSmith(grid, mapWitnessOnly) : null) ?? DescribeCardSelect(grid),
+-                NRewardsScreen loot => DescribeRewards(loot),
+-                NChooseARelicSelection relic => DescribeRelicChoice(relic),
+-                NChooseABundleSelectionScreen bundle => DescribeBundle(bundle),
++                NRewardsScreen loot => (SpireMindCurrentSchema.HudEnabled
++                    ? DescribeObservedPotionOffer(loot, mapWitnessOnly) : null) ?? DescribeRewards(loot),
++                NChooseARelicSelection relic => SpireMindCurrentSchema.HudEnabled
++                    ? DescribeObservedRelicOffer(relic, mapWitnessOnly) : DescribeRelicChoice(relic),
++                NChooseABundleSelectionScreen bundle => SpireMindCurrentSchema.HudEnabled
++                    ? DescribeObservedBundleOffer(bundle, mapWitnessOnly) : DescribeBundle(bundle),
+                 NCrystalSphereScreen sphere => DescribeCrystalSphere(sphere),
+                 NGameOverScreen over => DescribeGameOver(over),
+                 _ => null,
+@@ -264,7 +267,7 @@
+         // one run screen the game itself ranks over the stack.)
+         return Try(() => DescribeShop(mapWitnessOnly), nameof(DescribeShop))
+             ?? Try(() => SpireMindCurrentSchema.HudEnabled
+-                ? DescribeObservedEvent(mapWitnessOnly) : DescribeEvent(), nameof(DescribeEvent))
++                ? DescribeObservedAncientOffer(mapWitnessOnly) ?? DescribeObservedEvent(mapWitnessOnly) : DescribeEvent(), nameof(DescribeEvent))
+             // Below DescribeEvent, not above it: the Fake Merchant's own event
+             // can still raise ordinary option buttons (it starts a fight if
+             // you call out the fakes), and those outrank the shopfront.
+--- a/spire-mentor-mod/SimAdvisor.cs
++++ b/spire-mentor-mod/SimAdvisor.cs
+@@ -3287,7 +3287,7 @@
+     /// advice_request (PROTOCOL.md section 5): coach 2 = chips plus the v5.1
+     /// recap / autopsy records.</summary>
+     private static Dictionary<string, object> ModCapabilities() =>
+-        new() { ["spiremind_combat_choice"] = 2, ["spiremind_event"] = 1, ["spiremind_rest"] = 1, ["spiremind_shop"] = 1, ["spiremind_hud"] = SpireMindHudPacket.WireVersion, ["spiremind_hud_metrics"] = 1, ["coach"] = 2, ["spiremind_lease"] = 1, ["spiremind_power_visibility"] = 1, ["spiremind_card_status"] = 1, ["spiremind_potion_targets"] = 1, ["spiremind_relic_witness"] = 1, ["spiremind_power_tooltip"] = 1, ["spiremind_allchar"] = SpireMindCurrentSchema.Enabled ? 1 : 0, ["spiremind_native_current"] = SpireMindCurrentSchema.Enabled ? SpireMindCurrent.Version : 0 };
++        new() { ["spiremind_run_offer"] = 1, ["spiremind_combat_choice"] = 2, ["spiremind_event"] = 1, ["spiremind_rest"] = 1, ["spiremind_shop"] = 1, ["spiremind_hud"] = SpireMindHudPacket.WireVersion, ["spiremind_hud_metrics"] = 1, ["coach"] = 2, ["spiremind_lease"] = 1, ["spiremind_power_visibility"] = 1, ["spiremind_card_status"] = 1, ["spiremind_potion_targets"] = 1, ["spiremind_relic_witness"] = 1, ["spiremind_power_tooltip"] = 1, ["spiremind_allchar"] = SpireMindCurrentSchema.Enabled ? 1 : 0, ["spiremind_native_current"] = SpireMindCurrentSchema.Enabled ? SpireMindCurrent.Version : 0 };
+
+     private static string? ObserverKey(SimScreenDecision screen) =>
+         SpireMindCurrent.ScreenKey(screen.AdviceFor, screen.SignatureOrDefault, screen.State);

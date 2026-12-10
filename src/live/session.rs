@@ -219,7 +219,9 @@ impl Session {
             ));
         }
         if context == Context::CombatChoice {
-            if raw["capabilities"][super::combat_choice::CAPABILITY] != 1 {
+            if raw["capabilities"][super::combat_choice::CAPABILITY].as_u64()
+                != raw["choice_version"].as_u64()
+            {
                 return Err(Failure::new(
                     "combat_choice_producer_required",
                     "Combat choices require the versioned native choice producer",

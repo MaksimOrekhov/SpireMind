@@ -27,7 +27,7 @@ use sts2_wire::emit::{self, run_manager as run_wire};
 use super::{
     event,
     observation::{Observation, boolean, list, number, point, schema, string},
-    rest, shop,
+    rest, rewards, shop,
 };
 use crate::{
     Failure, Result,
@@ -49,6 +49,8 @@ pub(super) enum Action {
     RestOption(u64),
     SmithCard(u64),
     EventChoice(u64),
+    BossRelic(u64),
+    PotionSwap(Option<u64>),
 }
 
 impl Action {
@@ -78,6 +80,8 @@ impl Action {
             Some("rest_option") => Ok(Self::RestOption(index("idx")?)),
             Some("smith_card" | "upgrade_deck_card") => Ok(Self::SmithCard(index("idx")?)),
             Some("event_choice") => Ok(Self::EventChoice(index("idx")?)),
+            Some("pick_boss_relic") => Ok(Self::BossRelic(index("idx")?)),
+            Some("potion_swap") => Ok(Self::PotionSwap(optional("discard_slot")?)),
             _ => Err(coverage("Engine action has no supported mapping")),
         }
     }
@@ -140,6 +144,7 @@ fn screen_actions(obs: &Observation, rm: &RunManager) -> Result<BTreeMap<Action,
         Context::Shop | Context::ShopRemoval => return shop::actions(b, obs.context, rm),
         Context::RestSite | Context::RestUpgrade => return rest::actions(b, obs.context, rm),
         Context::Event => return event::actions(b, rm),
+        Context::RunOffer => return rewards::actions(b),
         Context::CombatChoice => {
             return Err(coverage("Combat choice requires the native choice path"));
         }
@@ -384,6 +389,7 @@ pub(super) fn check_telegraphs(b: &Value, rm: &mut RunManager, repair: bool) -> 
     }
     for (i, (e, row)) in enemies.iter().zip(emitted).enumerate() {
         if e["is_alive"] == false
+            && !(native && super::native_current::awaiting_test_subject_respawn(e))
             && !list(e, "powers", 64)?.iter().any(|power| {
                 super::powers::registry_id(power["id"].as_str().unwrap_or_default())
                     == Some(sts2_core::PowerKind::Illusion)
@@ -557,7 +563,10 @@ pub(super) fn reconstruct(obs: &Observation) -> Result<RunManager> {
         ));
     }
     board["seedless"] = json!(true);
-    if obs.context == Context::Map && board["map"]["current"].is_null() {
+    if (obs.context == Context::Map
+        || (obs.context == Context::RunOffer && board["offer_kind"] == "neow"))
+        && board["map"]["current"].is_null()
+    {
         let map = &board["map"];
         let start = list(map, "nodes", 256)?
             .iter()
@@ -637,6 +646,7 @@ pub(super) fn reconstruct(obs: &Observation) -> Result<RunManager> {
         }
         Context::Map => {}
         Context::Event => event::reconstruct(&board, &mut rm)?,
+        Context::RunOffer => rewards::reconstruct(&board, &mut rm)?,
         Context::CombatChoice => {
             return Err(rebuild("Combat choice requires the native choice path"));
         }
@@ -751,6 +761,7 @@ pub(super) fn checked_decision(
         Context::RestSite => decision.dtype == sts2_e2e::contracts::dt::REST,
         Context::RestUpgrade => decision.dtype == sts2_e2e::contracts::dt::SMITH,
         Context::Event => decision.dtype == sts2_e2e::contracts::dt::EVENT,
+        Context::RunOffer => rewards::dtype(&obs.board) == Some(decision.dtype),
         context => Context::from_dtype(decision.dtype).ok() == Some(context),
     };
     if !matching_context || rows.as_array() != Some(&decision.actions) {

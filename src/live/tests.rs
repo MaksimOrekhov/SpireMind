@@ -18,6 +18,7 @@ mod cold_start;
 mod combat_choice;
 mod event;
 mod rest;
+mod rewards;
 mod shop;
 
 // Hand-authored, artificial Advisor wire, not a capture from Slay the Spire 2.
@@ -44,6 +45,7 @@ fn base(context: Context) -> Value {
         Context::RestUpgrade => "rest_upgrade",
         Context::Event => "event",
         Context::CombatChoice => "combat_choice",
+        Context::RunOffer => "run_offer",
     };
     let on_map = context == Context::Map;
     let mut b = json!({
@@ -83,7 +85,8 @@ fn base(context: Context) -> Value {
         | Context::RestSite
         | Context::RestUpgrade
         | Context::Event
-        | Context::CombatChoice => {}
+        | Context::CombatChoice
+        | Context::RunOffer => {}
         Context::Combat => {
             b["room_type"] = json!("Monster");
             b["round"] = json!(1);
@@ -150,6 +153,83 @@ fn native_board() -> Value {
         card["instance_id"] = json!(100 + i);
     }
     b
+}
+
+#[test]
+fn native_current_keeps_test_subjects_observed_respawn_decision() {
+    use sts2_core::{card_by_uid, cards::CardId, run_manager::RunAction, runstate::RoomType};
+    use sts2_wire::{emit, graft, scenario};
+
+    let _scope = sts2_e2e::build::Scope::enter(model::BUILD);
+    let initial = native_current::sanitize(&native_board()).unwrap();
+    let mut run = engine::reconstruct(&initial).unwrap();
+    let mut fight = scenario::build_scenario_state_for_version(
+        model::BUILD,
+        7,
+        "Ironclad",
+        &["StrikeIronclad".to_owned(), "DefendIronclad".to_owned()],
+        80,
+        80,
+        &[],
+        &[],
+        "TEST_SUBJECT_BOSS",
+        0,
+        None,
+        None,
+    )
+    .unwrap();
+    let enemy = fight.enemy_uids[0];
+    fight
+        .creatures
+        .iter_mut()
+        .find(|c| c.id == enemy.0)
+        .unwrap()
+        .current_hp = 1;
+    let strike = fight
+        .player
+        .hand
+        .iter()
+        .position(|&uid| {
+            card_by_uid(&fight.cards, uid)
+                .is_some_and(|card| card.card_id == CardId::StrikeIronclad)
+        })
+        .unwrap();
+    run.debug_set_room_type(RoomType::Boss);
+    graft::set_combat_encounter(&mut run, "TEST_SUBJECT_BOSS").unwrap();
+    run.debug_enter_combat(fight, RoomType::Boss);
+    let _ = run.take_action(RunAction::PlayCard {
+        hand_idx: strike,
+        target: Some(0),
+    });
+    let fight = run.combat.as_mut().unwrap();
+    let boss = fight
+        .creatures
+        .iter_mut()
+        .find(|creature| creature.id == enemy.0)
+        .unwrap();
+    assert_eq!(boss.current_hp, 0);
+    // The pinned C# game advertises the complete Heal + Buff move
+    // immediately. The simulator may still hold only its leading icon.
+    let ai = boss.ai.as_mut().unwrap();
+    assert!(ai.force_current_state_by_name_unlogged("RESPAWN"));
+    boss.intent = ai
+        .current_move_opt()
+        .and_then(|current| current.intents.first().copied());
+    let fight = run.combat.as_ref().unwrap();
+    let expected = emit::legal_actions(fight);
+    let mut raw = super::advisor_experiment::allchar_frame(&run, fight).unwrap();
+    raw["enemies"][0]["current_move"] = json!("RESPAWN_MOVE");
+    let obs = native_current::sanitize(&raw).expect("a telegraphed respawn is still combat");
+    let restored = engine::reconstruct(&obs).unwrap_or_else(|e| panic!("{}", e.message));
+    assert_eq!(
+        engine::checked_actions(&obs, &restored).unwrap().0,
+        expected
+    );
+    raw["enemies"][0]["current_move"] = json!("BITE_MOVE");
+    assert_eq!(
+        native_current::sanitize(&raw).err().unwrap().code,
+        "native_current_unsettled"
+    );
 }
 
 fn change_native_future(b: &mut Value, axis: usize) {
@@ -1275,7 +1355,9 @@ fn synthetic_schema_and_game_gates() {
         ("/player_count", json!(2), "unsupported_run"),
         ("/run_state/game_mode", json!("blitz"), "unsupported_run"),
         ("/run_state/character", json!("FOOL"), "unsupported_run"),
-        ("/run_state/ascension", json!(4), "unsupported_ascension"),
+        ("/run_state/ascension", json!(11), "unsupported_ascension"),
+        ("/run_state/ascension", json!(6), "unsupported_ascension"),
+        ("/run_state/ascension", json!(9), "unsupported_ascension"),
         ("/can_skip", Value::Null, "schema_mismatch"),
         ("/cards/0/upgrade_level", json!(7), "schema_mismatch"),
     ] {
@@ -1691,14 +1773,14 @@ fn live_ascension_admission_preserves_guards() {
         combat["run_state"]["ascension"] = json!(level);
         assert_eq!(
             native_current::sanitize(&combat).is_ok(),
-            matches!(level, 0..=3 | 10)
+            matches!(level, 0..=5 | 7..=8 | 10)
         );
         for context in [Context::Combat, Context::CardReward, Context::Map] {
             let mut board = base(context);
             board["run_state"]["ascension"] = json!(level);
             assert_eq!(
                 sanitize(&board, context).is_ok(),
-                matches!(level, 0..=3 | 10)
+                matches!(level, 0..=5 | 7..=8 | 10)
             );
         }
     }
@@ -1769,7 +1851,8 @@ fn live_model_smoke_synthetic_wire_real_instinct() {
                 | Context::RestSite
                 | Context::RestUpgrade
                 | Context::Event
-                | Context::CombatChoice => {
+                | Context::CombatChoice
+                | Context::RunOffer => {
                     unreachable!("SM-01 contexts only");
                 }
             }

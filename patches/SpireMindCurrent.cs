@@ -64,6 +64,8 @@ internal static class SpireMindCurrent
             return state.ContainsKey("event_options") && signature.Length == 64 ? signature : null;
         if (context == "combat_choice")
             return state.ContainsKey("cards") && signature.Length == 64 ? signature : null;
+        if (context == "run_offer")
+            return state.ContainsKey("run_offers") && signature.Length == 64 ? signature : null;
         (string field, string[] keys) = context switch
         {
             "map_select" => ("nodes", MapKeyFields),
@@ -99,6 +101,18 @@ internal static class SpireMindCurrent
             Before = before,
             Cards = state["cards"],
             Current = state["current"],
+            Selected = state.GetValueOrDefault("selected"),
+            CanConfirm = state.GetValueOrDefault("can_confirm"),
+        })));
+
+    internal static string RunOfferKey(Dictionary<string, object> state, object run) =>
+        Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            Kind = state["offer_kind"],
+            Source = state["offer_source"],
+            Rows = state["run_offers"],
+            Potion = state.GetValueOrDefault("offered_potion"),
+            Run = run,
         })));
 
     internal static JsonObject Combat(Dictionary<string, object> state)

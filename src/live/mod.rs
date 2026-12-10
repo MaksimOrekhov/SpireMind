@@ -11,6 +11,7 @@ mod observation;
 mod powers;
 mod relics;
 mod rest;
+mod rewards;
 mod session;
 mod shop;
 mod sim_observation;
@@ -41,7 +42,7 @@ const READ_POLL: Duration = Duration::from_millis(50);
 const RECONNECT: Duration = Duration::from_millis(500);
 
 fn supported_ascension(level: u64) -> bool {
-    matches!(level, 0..=3 | 10)
+    matches!(level, 0..=5 | 7..=8 | 10)
 }
 
 struct Job {
@@ -215,16 +216,23 @@ fn label(a: &Value) -> String {
         ),
         Some("rest_option") => a["name"].as_str().unwrap_or("?").to_owned(),
         Some("event_option") => a["name"].as_str().unwrap_or("?").to_owned(),
+        Some("run_offer") => a["name"].as_str().unwrap_or("?").to_owned(),
         Some("rest_upgrade_pick") => format!("Upgrade {}", a["name"].as_str().unwrap_or("?")),
         Some("combat_choice_pick") => format!(
             "{} {}",
-            if a["choice_kind"] == "upgrade" {
-                "Upgrade"
-            } else {
-                "Exhaust"
+            match a["choice_kind"].as_str() {
+                Some("upgrade") => "Upgrade",
+                Some("exhaust") => "Exhaust",
+                Some("discard") => "Discard",
+                Some("return") => "Return to hand",
+                Some("put_back") => "Put on top",
+                Some("retain") => "Retain",
+                _ => "Choose",
             },
             a["name"].as_str().unwrap_or("?")
         ),
+        Some("combat_choice_confirm") if a["selected_count"] == 0 => "Skip selection".to_owned(),
+        Some("combat_choice_confirm") => "Confirm selected cards".to_owned(),
         Some("rest_leave") => "Continue".to_owned(),
         Some("skip") => "Skip".to_owned(),
         _ => "Unknown action".to_owned(),

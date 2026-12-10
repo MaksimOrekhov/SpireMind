@@ -68,13 +68,26 @@ def prepare(output, native_current, hud=False):
             patch = ROOT / "patches/spire-mentor-combat-choice.patch"
             subprocess.run(["git", "apply", "--check", str(patch)], cwd=source, env=env, check=True)
             subprocess.run(["git", "apply", str(patch)], cwd=source, env=env, check=True)
-            for name in ("SpireMindHud.cs", "SpireMindHudProtocol.cs", "SpireMindShop.cs", "SpireMindRest.cs", "SpireMindEvent.cs", "SpireMindCombatChoice.cs"):
+            patch = ROOT / "patches/spire-mentor-combat-pile.patch"
+            subprocess.run(["git", "apply", "--check", str(patch)], cwd=source, env=env, check=True)
+            subprocess.run(["git", "apply", str(patch)], cwd=source, env=env, check=True)
+            patch = ROOT / "patches/spire-mentor-run-offers.patch"
+            subprocess.run(["git", "apply", "--check", str(patch)], cwd=source, env=env, check=True)
+            subprocess.run(["git", "apply", str(patch)], cwd=source, env=env, check=True)
+            for name in ("SpireMindHud.cs", "SpireMindHudProtocol.cs", "SpireMindShop.cs", "SpireMindRest.cs", "SpireMindEvent.cs", "SpireMindCombatChoice.cs", "SpireMindRunOffers.cs"):
                 (mod / name).write_bytes((ROOT / "patches" / name).read_bytes())
             event_contracts = (ROOT / "patches/event-contracts.json").read_text(encoding="utf-8")
             (mod / "SpireMindEventContracts.cs").write_text(
                 'namespace SpireMentor;\ninternal static class SpireMindEventContracts\n'
                 '{\n    internal const string Json = """\n'
                 + event_contracts + '""";\n}\n',
+                encoding="utf-8",
+            )
+            choice_contracts = (ROOT / "patches/combat-choice-contracts.json").read_text(encoding="utf-8")
+            (mod / "SpireMindChoiceContracts.cs").write_text(
+                'namespace SpireMentor;\ninternal static class SpireMindChoiceContracts\n'
+                '{\n    internal const string Json = """\n'
+                + choice_contracts + '""";\n}\n',
                 encoding="utf-8",
             )
         schema = (ROOT / "patches/native-current-v1.json").read_text(encoding="utf-8")

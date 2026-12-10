@@ -1,0 +1,44 @@
+--- a/spire-mentor-mod/MainFile.cs
++++ b/spire-mentor-mod/MainFile.cs
+@@ -229,6 +229,7 @@
+         ApplyPatch(typeof(SpireMindEventChanges));
+         ApplyPatch(typeof(SpireMindCombatChoicePlay));
+         ApplyPatch(typeof(SimScreenAdvice.SpireMindCombatChoicePress));
++        ApplyPatch(typeof(SimScreenAdvice.SpireMindCombatPileChoicePress));
+         BridgeServer.Instance.Start(9002);
+         TaskHelper.RunSafely(SimHotkeys.InstallWhenReadyAsync());
+         SimAdvisor.Instance.Prime();
+--- a/spire-mentor-mod/SimScreenAdvice.cs
++++ b/spire-mentor-mod/SimScreenAdvice.cs
+@@ -235,7 +235,8 @@
+                 NCardRewardSelectionScreen reward => DescribeCardReward(reward),
+                 NChooseACardSelectionScreen choose => DescribeChooseACard(choose),
+                 NCardGridSelectionScreen grid => (SpireMindCurrentSchema.HudEnabled
+-                    ? DescribeObservedShopRemoval(grid, mapWitnessOnly) ?? DescribeObservedSmith(grid, mapWitnessOnly) : null) ?? DescribeCardSelect(grid),
++                    ? DescribeObservedCombatPileChoice(grid, mapWitnessOnly) ?? DescribeObservedShopRemoval(grid, mapWitnessOnly) ??
++                    DescribeObservedSmith(grid, mapWitnessOnly) : null) ?? DescribeCardSelect(grid),
+                 NRewardsScreen loot => DescribeRewards(loot),
+                 NChooseARelicSelection relic => DescribeRelicChoice(relic),
+                 NChooseABundleSelectionScreen bundle => DescribeBundle(bundle),
+--- a/spire-mentor-mod/SimAdvisor.cs
++++ b/spire-mentor-mod/SimAdvisor.cs
+@@ -3287,7 +3287,7 @@
+     /// advice_request (PROTOCOL.md section 5): coach 2 = chips plus the v5.1
+     /// recap / autopsy records.</summary>
+     private static Dictionary<string, object> ModCapabilities() =>
+-        new() { ["spiremind_combat_choice"] = 1, ["spiremind_event"] = 1, ["spiremind_rest"] = 1, ["spiremind_shop"] = 1, ["spiremind_hud"] = SpireMindHudPacket.WireVersion, ["spiremind_hud_metrics"] = 1, ["coach"] = 2, ["spiremind_lease"] = 1, ["spiremind_power_visibility"] = 1, ["spiremind_card_status"] = 1, ["spiremind_potion_targets"] = 1, ["spiremind_relic_witness"] = 1, ["spiremind_power_tooltip"] = 1, ["spiremind_allchar"] = SpireMindCurrentSchema.Enabled ? 1 : 0, ["spiremind_native_current"] = SpireMindCurrentSchema.Enabled ? SpireMindCurrent.Version : 0 };
++        new() { ["spiremind_combat_choice"] = 2, ["spiremind_event"] = 1, ["spiremind_rest"] = 1, ["spiremind_shop"] = 1, ["spiremind_hud"] = SpireMindHudPacket.WireVersion, ["spiremind_hud_metrics"] = 1, ["coach"] = 2, ["spiremind_lease"] = 1, ["spiremind_power_visibility"] = 1, ["spiremind_card_status"] = 1, ["spiremind_potion_targets"] = 1, ["spiremind_relic_witness"] = 1, ["spiremind_power_tooltip"] = 1, ["spiremind_allchar"] = SpireMindCurrentSchema.Enabled ? 1 : 0, ["spiremind_native_current"] = SpireMindCurrentSchema.Enabled ? SpireMindCurrent.Version : 0 };
+
+     private static string? ObserverKey(SimScreenDecision screen) =>
+         SpireMindCurrent.ScreenKey(screen.AdviceFor, screen.SignatureOrDefault, screen.State);
+--- a/spire-mentor-mod/SimStateExtractor.cs
++++ b/spire-mentor-mod/SimStateExtractor.cs
+@@ -1070,7 +1070,7 @@
+
+     public static Dictionary<string, object?> SerializeRelic(RelicModel relic) => SerializeRelic(relic, false);
+
+-    private static Dictionary<string, object?> SerializeRelic(RelicModel relic, bool nativeCurrent)
++    internal static Dictionary<string, object?> SerializeRelic(RelicModel relic, bool nativeCurrent)
+     {
+         bool publicObservation = SimRuntime.Mode == SimMode.Advisor;
+         try
