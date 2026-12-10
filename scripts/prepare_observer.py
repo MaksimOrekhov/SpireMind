@@ -59,7 +59,10 @@ def prepare(output, native_current, hud=False):
             patch = ROOT / "patches/spire-mentor-rest.patch"
             subprocess.run(["git", "apply", "--check", str(patch)], cwd=source, env=env, check=True)
             subprocess.run(["git", "apply", str(patch)], cwd=source, env=env, check=True)
-            for name in ("SpireMindHud.cs", "SpireMindHudProtocol.cs", "SpireMindShop.cs", "SpireMindRest.cs"):
+            patch = ROOT / "patches/spire-mentor-event.patch"
+            subprocess.run(["git", "apply", "--check", str(patch)], cwd=source, env=env, check=True)
+            subprocess.run(["git", "apply", str(patch)], cwd=source, env=env, check=True)
+            for name in ("SpireMindHud.cs", "SpireMindHudProtocol.cs", "SpireMindShop.cs", "SpireMindRest.cs", "SpireMindEvent.cs"):
                 (mod / name).write_bytes((ROOT / "patches" / name).read_bytes())
         schema = (ROOT / "patches/native-current-v1.json").read_text(encoding="utf-8")
         (mod / "SpireMindCurrent.cs").write_bytes((ROOT / "patches/SpireMindCurrent.cs").read_bytes())

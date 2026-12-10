@@ -25,6 +25,7 @@ use sts2_e2e::{
 use sts2_wire::emit::{self, run_manager as run_wire};
 
 use super::{
+    event,
     observation::{Observation, boolean, list, number, point, schema, string},
     rest, shop,
 };
@@ -47,6 +48,7 @@ pub(super) enum Action {
     RemoveDeck(u64),
     RestOption(u64),
     SmithCard(u64),
+    EventChoice(u64),
 }
 
 impl Action {
@@ -75,6 +77,7 @@ impl Action {
             Some("remove_deck_card") => Ok(Self::RemoveDeck(index("idx")?)),
             Some("rest_option") => Ok(Self::RestOption(index("idx")?)),
             Some("smith_card" | "upgrade_deck_card") => Ok(Self::SmithCard(index("idx")?)),
+            Some("event_choice") => Ok(Self::EventChoice(index("idx")?)),
             _ => Err(coverage("Engine action has no supported mapping")),
         }
     }
@@ -136,6 +139,7 @@ fn screen_actions(obs: &Observation, rm: &RunManager) -> Result<BTreeMap<Action,
     match obs.context {
         Context::Shop | Context::ShopRemoval => return shop::actions(b, obs.context, rm),
         Context::RestSite | Context::RestUpgrade => return rest::actions(b, obs.context, rm),
+        Context::Event => return event::actions(b, rm),
         Context::Combat => {
             let hand = list(b, "hand", 32)?;
             let cs = rm
@@ -629,6 +633,7 @@ pub(super) fn reconstruct(obs: &Observation) -> Result<RunManager> {
             .map_err(|_| rebuild("Upstream could not reconstruct this card offer"))?;
         }
         Context::Map => {}
+        Context::Event => event::reconstruct(&board, &mut rm)?,
         Context::Shop | Context::ShopRemoval => shop::reconstruct(&board, obs.context, &mut rm)?,
         Context::RestSite | Context::RestUpgrade => {
             rest::reconstruct(&board, obs.context, &mut rm)?
@@ -739,6 +744,7 @@ pub(super) fn checked_decision(
         Context::ShopRemoval => decision.dtype == sts2_e2e::contracts::dt::CARD_REMOVE,
         Context::RestSite => decision.dtype == sts2_e2e::contracts::dt::REST,
         Context::RestUpgrade => decision.dtype == sts2_e2e::contracts::dt::SMITH,
+        Context::Event => decision.dtype == sts2_e2e::contracts::dt::EVENT,
         context => Context::from_dtype(decision.dtype).ok() == Some(context),
     };
     if !matching_context || rows.as_array() != Some(&decision.actions) {

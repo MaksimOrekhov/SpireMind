@@ -387,6 +387,7 @@ impl Cohort {
                 Context::ShopRemoval => "shop_removal",
                 Context::RestSite => "rest_site",
                 Context::RestUpgrade => "rest_upgrade",
+                Context::Event => "event",
             })
             .or_default()
             .add(outcome);

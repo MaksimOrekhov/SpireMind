@@ -221,6 +221,9 @@ internal sealed partial class SimAdvisor
         "rest_site" => !SimRoomNodes.MapOpen() && !SimRoomNodes.OverlayUp() &&
             _hudLease?.Screen is NRestSiteRoom rest && GodotObject.IsInstanceValid(rest) &&
             rest.IsVisibleInTree(),
+        "event" => !SimRoomNodes.MapOpen() && !SimRoomNodes.OverlayUp() &&
+            _hudLease?.Screen is NEventRoom ev && GodotObject.IsInstanceValid(ev) &&
+            ev.IsVisibleInTree(),
         _ => false,
     };
 }
@@ -473,6 +476,16 @@ internal sealed partial class SimHud
                     return false;
                 label = SpireMindText("Upgrade ", "Улучшить ") + upgradeCard["name"];
                 key = upgrade;
+                kind = MarkKind.ScreenOption;
+                break;
+            case "event_option" when screen?.AdviceFor == "event" && item.OfferIndex is int eventIndex:
+                var eventOption = SpireMindOptions(screen, "event_options").FirstOrDefault(row =>
+                    Equals(row["index"], eventIndex) && Equals(row["key"], item.ItemId) &&
+                    Equals(row["instance_id"], item.InstanceId) && row["enabled"] is true);
+                if (eventOption == null || !VisibleSpireMindOption(screen, eventIndex))
+                    return false;
+                label = $"{eventOption["name"]}";
+                key = eventIndex;
                 kind = MarkKind.ScreenOption;
                 break;
             default:

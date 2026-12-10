@@ -648,6 +648,7 @@ pub fn context(value: &Value) -> Result<Context> {
         "shop_removal" => Ok(Context::ShopRemoval),
         "rest_site" => Ok(Context::RestSite),
         "rest_upgrade" => Ok(Context::RestUpgrade),
+        "event" => Ok(Context::Event),
         _ => Err(Failure::new(
             "unsupported_state",
             "The live advisor does not support this screen",
@@ -679,6 +680,16 @@ pub(super) fn sanitize_live(raw: &Value, context: Context) -> Result<Observation
         return Err(Failure::new(
             "rest_producer_required",
             "Campfire observations require the passive native rest producer",
+        ));
+    }
+    if context == Context::Event
+        && (raw["capabilities"]["spiremind_event"] != 1
+            || raw["capabilities"][super::native_current::CAPABILITY]
+                != super::native_current::VERSION)
+    {
+        return Err(Failure::new(
+            "event_producer_required",
+            "Events require the passive native event producer",
         ));
     }
     if raw["capabilities"]["spiremind_relic_witness"] != 1
@@ -743,7 +754,7 @@ fn project(
     }
     let mut b = object(
         raw,
-        "type advice_for state_id request_id game_version mod_version player_count act act_name floor current_room run_state map surface nodes cards can_skip player hand draw_pile discard_pile exhaust_pile play_pile draw_pile_count discard_pile_count exhaust_pile_count enemies potions available_actions round room_type encounter_id allies orbs orb_capacity pets combat turn shop_slots removal_cards shop_gold can_cancel_removal removal_price rest_options rest_taken rest_cards rest_can_leave rest_can_cancel",
+        "type advice_for state_id request_id game_version mod_version player_count act act_name floor current_room run_state map surface nodes cards can_skip player hand draw_pile discard_pile exhaust_pile play_pile draw_pile_count discard_pile_count exhaust_pile_count enemies potions available_actions round room_type encounter_id allies orbs orb_capacity pets combat turn shop_slots removal_cards shop_gold can_cancel_removal removal_price rest_options rest_taken rest_cards rest_can_leave rest_can_cancel event_id event_page event_options event_trail",
         "seed seedless seedless_seed rng coop_rng combat_log capabilities brain language forecast encounter_queue event_queue",
         "advice_request",
     )?;
@@ -928,6 +939,7 @@ fn project(
         }
         Context::Shop | Context::ShopRemoval => super::shop::project(&mut b, context)?,
         Context::RestSite | Context::RestUpgrade => super::rest::project(&mut b, context)?,
+        Context::Event => super::event::project(&mut b)?,
     }
     // The fields above allow the pinned shared envelope. Remove fields from
     // other contexts even when an input redundantly includes them.
@@ -944,6 +956,7 @@ fn project(
         Context::RestSite | Context::RestUpgrade => {
             "rest_options rest_taken rest_cards rest_can_leave rest_can_cancel"
         }
+        Context::Event => "event_id event_page event_options event_trail",
     };
     b.as_object_mut().unwrap().retain(|k, _| {
         mandatory

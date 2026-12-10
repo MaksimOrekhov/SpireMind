@@ -200,6 +200,21 @@ restState["rest_can_leave"] = true;
 Check(SpireMindCurrent.RestKey("rest_site", restState) != restKey, "proceed changes the campfire position");
 Check(SpireMindCurrent.ScreenKey("rest_upgrade", restKey, new()) is null, "closed upgrade grid cannot confirm");
 
+var eventState = new Dictionary<string, object>
+{
+    ["event_id"] = "THE_LANTERN_KEY",
+    ["event_page"] = "INITIAL",
+    ["event_options"] = new[] { new { Gold = 100 } },
+    ["event_trail"] = Array.Empty<string>(),
+};
+string eventKey = SpireMindCurrent.EventKey(eventState, new { Gold = 70 });
+var eventLease = new SpireMindLease(4, "a44", 44, 20, null, eventKey);
+Check(eventLease.Confirm(4, 20, null, SpireMindCurrent.ScreenKey("event", eventKey, eventState)) != null,
+    "unchanged event can renew its lease");
+eventState["event_page"] = "KEEP_THE_KEY";
+Check(SpireMindCurrent.EventKey(eventState, new { Gold = 70 }) != eventKey, "event page retires old advice");
+Check(SpireMindCurrent.ScreenKey("event", eventKey, new()) is null, "closed event cannot confirm");
+
 const string hud = """
     {"action":"spiremind_hud","version":1,"request_id":"a4","state_id":11,"status":"ok",
      "context":"combat","receive_to_result_ms":35,"forward_ms":8,
@@ -230,6 +245,7 @@ foreach ((string context, string item) in new[]
     ("rest_site", """{"display_kind":"rest_option","offer_index":1,"instance_id":120,"item_id":"HEAL"}"""),
     ("rest_site", """{"display_kind":"rest_leave"}"""),
     ("rest_upgrade", """{"display_kind":"rest_upgrade_pick","offer_index":1,"instance_id":13,"card_id":"BASH"}"""),
+    ("event", """{"display_kind":"event_option","offer_index":0,"instance_id":12,"item_id":"THE_LANTERN_KEY.pages.KEEP_THE_KEY.options.FIGHT"}"""),
 })
 {
     var forced = Read($$"""
@@ -251,7 +267,8 @@ Check(SpireMindHudPacket.ReadOnlyVerb(Read("""
 foreach (string verb in new[] { "restore", "rewind", "snapshot_restore", "combat_undo", "coach", "play",
                                "choose", "potion", "end_turn", "autoplay", "autopilot", "autobattle", "restart",
                                "buy_card", "buy_relic", "buy_potion", "remove_card", "leave_shop", "open_inventory",
-                               "rest_option", "smith_card", "rest_leave", "upgrade_deck_card", "confirm_deck_selection" })
+                               "rest_option", "smith_card", "rest_leave", "upgrade_deck_card", "confirm_deck_selection",
+                               "event_choice", "event_option" })
     Check(SpireMindHudPacket.ReadOnlyVerb(Read($$"""{"action":"{{verb}}"}""")) == "", $"read-only route blocks {verb}");
 var clear = SpireMindHudPacket.Parse(Read("""
     {"action":"spiremind_hud","version":1,"request_id":"a4","state_id":11,"status":"clear"}

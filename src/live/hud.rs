@@ -99,7 +99,7 @@ fn suggestion(action: &Value, probability: &Value) -> Option<Value> {
             "offer_index":action["offer_index"],"instance_id":action["instance_id"],
             "card_id":action["id"],"price":action["price"]
         }),
-        "rest_option" => json!({"offer_index":action["offer_index"],
+        "rest_option" | "event_option" => json!({"offer_index":action["offer_index"],
             "instance_id":action["instance_id"],"item_id":action["id"]}),
         "rest_upgrade_pick" => json!({"offer_index":action["offer_index"],
             "instance_id":action["instance_id"],"card_id":action["id"]}),

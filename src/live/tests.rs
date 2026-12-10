@@ -15,6 +15,7 @@ use crate::{contract::Context, model};
 use clap::Parser;
 
 mod cold_start;
+mod event;
 mod rest;
 mod shop;
 
@@ -40,6 +41,7 @@ fn base(context: Context) -> Value {
         Context::ShopRemoval => "shop_removal",
         Context::RestSite => "rest_site",
         Context::RestUpgrade => "rest_upgrade",
+        Context::Event => "event",
     };
     let on_map = context == Context::Map;
     let mut b = json!({
@@ -74,7 +76,11 @@ fn base(context: Context) -> Value {
             }
             b["cards"] = json!(cards);
         }
-        Context::Shop | Context::ShopRemoval | Context::RestSite | Context::RestUpgrade => {}
+        Context::Shop
+        | Context::ShopRemoval
+        | Context::RestSite
+        | Context::RestUpgrade
+        | Context::Event => {}
         Context::Combat => {
             b["room_type"] = json!("Monster");
             b["round"] = json!(1);
@@ -1751,7 +1757,11 @@ fn live_model_smoke_synthetic_wire_real_instinct() {
                 }
                 Context::CardReward => assert!(legal.iter().any(|a| a["action"]["kind"] == "skip")),
                 Context::Map => assert_eq!(legal.len(), 2),
-                Context::Shop | Context::ShopRemoval | Context::RestSite | Context::RestUpgrade => {
+                Context::Shop
+                | Context::ShopRemoval
+                | Context::RestSite
+                | Context::RestUpgrade
+                | Context::Event => {
                     unreachable!("SM-01 contexts only");
                 }
             }

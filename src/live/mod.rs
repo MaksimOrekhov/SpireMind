@@ -3,6 +3,7 @@ pub(crate) mod allchar;
 pub(crate) mod compatibility;
 mod diagnostics;
 mod engine;
+mod event;
 mod hud;
 mod native_current;
 mod observation;
@@ -212,6 +213,7 @@ fn label(a: &Value) -> String {
             a["offer_index"]
         ),
         Some("rest_option") => a["name"].as_str().unwrap_or("?").to_owned(),
+        Some("event_option") => a["name"].as_str().unwrap_or("?").to_owned(),
         Some("rest_upgrade_pick") => format!("Upgrade {}", a["name"].as_str().unwrap_or("?")),
         Some("rest_leave") => "Continue".to_owned(),
         Some("skip") => "Skip".to_owned(),

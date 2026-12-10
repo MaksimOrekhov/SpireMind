@@ -340,7 +340,11 @@ pub fn record(
                     .collect::<Vec<_>>()
             ),
             Some(
-                Context::Shop | Context::ShopRemoval | Context::RestSite | Context::RestUpgrade,
+                Context::Shop
+                | Context::ShopRemoval
+                | Context::RestSite
+                | Context::RestUpgrade
+                | Context::Event,
             )
             | None => Value::Null,
         };
