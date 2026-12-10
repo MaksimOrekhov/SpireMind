@@ -1291,6 +1291,10 @@ fn synthetic_schema_and_game_gates() {
         "unknown_field"
     );
     b["advice_for"] = json!("event");
+    assert_eq!(observation::context(&b).unwrap(), Context::Event);
+    assert!(matches!(observation::sanitize_live(&b, Context::Event),
+        Err(err) if err.code == "event_producer_required"));
+    b["advice_for"] = json!("treasure");
     assert_eq!(
         observation::context(&b).unwrap_err().code,
         "unsupported_state"
