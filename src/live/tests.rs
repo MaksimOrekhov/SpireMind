@@ -15,6 +15,7 @@ use crate::{contract::Context, model};
 use clap::Parser;
 
 mod cold_start;
+mod combat_choice;
 mod event;
 mod rest;
 mod shop;
