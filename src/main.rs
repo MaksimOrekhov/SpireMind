@@ -48,6 +48,23 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Mode {
+    /// Explore a private native-current capture, offline only.
+    PlanTurn {
+        capture: PathBuf,
+        #[arg(long, default_value_t = 250, value_parser = clap::value_parser!(u64).range(1..=5000))]
+        budget_ms: u64,
+    },
+    /// Paired simulator runs. No connection to the installed observer.
+    PlanBenchmark {
+        #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u8).range(1..=50))]
+        pairs: u8,
+        #[arg(long, default_value_t = 510000, value_parser = clap::value_parser!(i64).range(1..=2000000000))]
+        first_seed: i64,
+        #[arg(long, default_value = "ironclad")]
+        character: String,
+        #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u8).range(0..=10))]
+        ascension: u8,
+    },
     /// Rank actions at the first matching simulator decision with a policy choice.
     Recommend {
         #[arg(value_enum)]
@@ -185,6 +202,8 @@ fn run(cli: Cli) -> Result<(Value, bool)> {
     if matches!(
         cli.command,
         Mode::Recommend { .. }
+            | Mode::PlanTurn { .. }
+            | Mode::PlanBenchmark { .. }
             | Mode::Benchmark { .. }
             | Mode::Compatibility { .. }
             | Mode::HeldOut { .. }
@@ -196,6 +215,24 @@ fn run(cli: Cli) -> Result<(Value, bool)> {
     let path = cli.weights.unwrap_or_else(model::default_weights);
     let net = model::load(&path)?;
     match cli.command {
+        Mode::PlanTurn { capture, budget_ms } => {
+            let mut models = model::LiveModels::new(net, cli.allchar_weights);
+            Ok((
+                live::planning::capture(&mut models, &capture, budget_ms)?,
+                true,
+            ))
+        }
+        Mode::PlanBenchmark {
+            pairs,
+            first_seed,
+            character,
+            ascension,
+        } => {
+            let mut models = model::LiveModels::new(net, cli.allchar_weights);
+            let hero = sts2_e2e::env::parse_character_for(&character, BUILD)
+                .map_err(|e| Failure::new("unsupported_run", e))?;
+            live::planning::benchmark(&mut models, hero, ascension, first_seed, pairs)
+        }
         Mode::Architecture { panel, first_seed } => Ok((
             live::compatibility::architecture(&net, &path, panel, first_seed)?,
             true,

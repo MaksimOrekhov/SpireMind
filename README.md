@@ -2,6 +2,8 @@
 
 SpireMind — локальный советник для одиночных забегов Slay the Spire 2. SM-01 запускает опубликованную модель Instinct на CPU и ранжирует действия Ironclad A10 в симуляторе Spire Mentor для игры `v0.111.0`. SM-02 добавляет подключение к запущенной игре через Advisor Mode. SM-03 добавляет выбор чекпойнта по персонажу для боя, карточной награды и карты.
 
+В [офлайн-прототипе SM-05](docs/research/sm05-turn-planning.md) команда `plan-turn` анализирует снимок боя, а `plan-benchmark` сравнивает пары симуляторных забегов. В игре остаётся обычный одношаговый совет Instinct.
+
 ## Установка и запуск
 
 Нужны Git, Python 3.12 для первоначальной загрузки и `rustup`. На Windows x64 установите Visual Studio 2022 Build Tools с нагрузкой **Desktop development with C++**, MSVC и Windows SDK. На macOS нужны Xcode Command Line Tools (`xcode-select --install`). Rust 1.99.1 задан в `rust-toolchain.toml`. Для сборки зависимости берутся из `Cargo.lock`.

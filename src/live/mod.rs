@@ -8,6 +8,7 @@ mod event;
 mod hud;
 mod native_current;
 mod observation;
+pub(crate) mod planning;
 mod powers;
 mod relics;
 mod rest;

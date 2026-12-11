@@ -142,7 +142,7 @@ fn synthetic_projection_is_invariant_to_hidden_order_rng_and_forecasts() {
     assert_eq!(clean, sanitize(&clean, Context::Combat).unwrap().board);
 }
 
-fn native_board() -> Value {
+pub(super) fn native_board() -> Value {
     let mut b = base(Context::Combat);
     b["native_current"] = json!(1);
     b["capabilities"]["spiremind_native_current"] = json!(1);
