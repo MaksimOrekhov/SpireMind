@@ -600,6 +600,12 @@ pub(super) fn reconstruct(obs: &Observation) -> Result<RunManager> {
             notes.join(" | ")
         )));
     }
+    if obs.context != Context::Combat {
+        super::relics::restore_toy_box(
+            list(&board["run_state"], "relics", 128)?,
+            &mut rm.run_state,
+        )?;
+    }
     match obs.context {
         Context::Combat if board.get("native_current").is_some() => {
             super::native_current::reconstruct(&board, &mut rm)?;

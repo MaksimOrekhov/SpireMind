@@ -15,7 +15,11 @@ use super::{Context, engine, hud, model, observation};
 use crate::live::sim_observation;
 
 fn native_shop(hero: CharacterId, full_belt: bool) -> RunManager {
-    let mut run = new_run_for(742_090, hero, 0);
+    native_shop_at(hero, full_belt, 0)
+}
+
+fn native_shop_at(hero: CharacterId, full_belt: bool, level: u8) -> RunManager {
+    let mut run = new_run_for(742_090, hero, level);
     run.debug_park_at_act_entrance(1, 0).unwrap();
     let map = run.run_state.current_act_map.as_ref().unwrap();
     let point = map
@@ -58,7 +62,7 @@ fn native_shop(hero: CharacterId, full_belt: bool) -> RunManager {
         ],
         "relics":[{"id":"VAJRA","price":160},{"id":"ANCHOR","price":300}],
         "potions":[{"id":"FIRE_POTION","price":52}],
-        "removal_cost":75,"removal_used":false
+        "removal_cost":sts2_core::shop::card_removal_cost(0, level),"removal_used":false
     });
     assert!(graft::open_shop(&mut run, &inv).unwrap().is_empty());
     run
@@ -278,9 +282,12 @@ fn shop_rebuilds_discounted_and_refreshed_inventory_after_a_manual_purchase() {
 fn shop_model_smoke_all_heroes_match_native_decisions() {
     let _scope = Scope::enter(model::BUILD);
     let mut models = model::LiveModels::new(model::load(&model::default_weights()).unwrap(), None);
-    for &hero in sts2_e2e::env::characters_for(model::BUILD) {
+    for (hero, level) in sts2_e2e::env::characters_for(model::BUILD)
+        .iter()
+        .flat_map(|&hero| [0, 6, 9].map(|level| (hero, level)))
+    {
         let net = models.selected(hero).unwrap();
-        let mut original = native_shop(hero, false);
+        let mut original = native_shop_at(hero, false, level);
         for context in [Context::Shop, Context::ShopRemoval] {
             let raw = frame(&original, context);
             if context == Context::ShopRemoval {
@@ -327,7 +334,7 @@ fn shop_model_smoke_all_heroes_match_native_decisions() {
                     .is_some_and(|s| !s.is_empty())
             );
             println!(
-                "{hero:?} {context:?}: {} actions, {} classes",
+                "{hero:?} A{level} {context:?}: {} actions, {} classes",
                 actions.len(),
                 want.len()
             );

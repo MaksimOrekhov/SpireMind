@@ -308,7 +308,7 @@ fn verify_board(b: &Value) -> Result<()> {
     {
         return Err(fail(
             "unsupported_run",
-            "Native current supports standard solo runs at A0–A5, A7–A8 or A10",
+            "Native current supports standard solo runs at A0–A10",
         ));
     }
     if character == CharacterId::Regent {

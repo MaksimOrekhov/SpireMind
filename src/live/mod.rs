@@ -42,7 +42,7 @@ const READ_POLL: Duration = Duration::from_millis(50);
 const RECONNECT: Duration = Duration::from_millis(500);
 
 fn supported_ascension(level: u64) -> bool {
-    matches!(level, 0..=5 | 7..=8 | 10)
+    level <= 10
 }
 
 struct Job {

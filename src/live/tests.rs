@@ -1356,8 +1356,7 @@ fn synthetic_schema_and_game_gates() {
         ("/run_state/game_mode", json!("blitz"), "unsupported_run"),
         ("/run_state/character", json!("FOOL"), "unsupported_run"),
         ("/run_state/ascension", json!(11), "unsupported_ascension"),
-        ("/run_state/ascension", json!(6), "unsupported_ascension"),
-        ("/run_state/ascension", json!(9), "unsupported_ascension"),
+        ("/run_state/ascension", json!(255), "unsupported_ascension"),
         ("/can_skip", Value::Null, "schema_mismatch"),
         ("/cards/0/upgrade_level", json!(7), "schema_mismatch"),
     ] {
@@ -1767,21 +1766,71 @@ fn hud_caps_require_native_opt_in_and_project_only_class_representatives() {
 }
 
 #[test]
+fn toy_box_blocks_unconfirmed_wax_membership_and_ambiguous_counters() {
+    let mut raw = base(Context::CardReward);
+    raw["run_state"]["relics"] = json!([
+        {"id":"TOY_BOX","is_wax":false,"is_melted":false,"counter":1},
+        {"id":"RED_SKULL","is_wax":true,"is_melted":true},
+        {"id":"BOOK_OF_FIVE_RINGS","is_wax":true,"is_melted":false},
+        {"id":"PERMAFROST","is_wax":true,"is_melted":false},
+        {"id":"VENERABLE_TEA_SET","is_wax":true,"is_melted":false},
+        {"id":"MERCURY_HOURGLASS","is_wax":true,"is_melted":false}
+    ]);
+    let rebuild =
+        |frame: &Value| engine::reconstruct(&sanitize(frame, Context::CardReward).unwrap());
+    let rebuilt = rebuild(&raw).unwrap();
+    assert_eq!(
+        rebuilt.run_state.relic_counters[&sts2_core::RelicId::ToyBox],
+        4
+    );
+    for (index, key, value) in [
+        (0, "counter", json!(3)),
+        (0, "counter", Value::Null),
+        (0, "is_wax", json!(true)),
+        (1, "is_wax", json!(false)),
+        (3, "is_melted", json!(true)),
+        (4, "id", json!("PERMAFROST")),
+        (5, "is_melted", Value::Null),
+    ] {
+        let mut bad = raw.clone();
+        bad["run_state"]["relics"][index][key] = value;
+        assert!(rebuild(&bad).is_err(), "{index} {key}");
+    }
+    raw["run_state"]["relics"].as_array_mut().unwrap().pop();
+    assert!(rebuild(&raw).is_err());
+}
+
+#[test]
+fn live_does_not_infer_an_event_fight_or_an_entrance_reward() {
+    let mut combat = native_board();
+    combat["room_type"] = json!("Event");
+    combat["current_room"] = json!("Event");
+    combat["encounter_id"] = json!("PUNCH_OFF_EVENT_ENCOUNTER");
+    assert!(native_current::sanitize(&combat).is_err());
+
+    let mut reward = base(Context::CardReward);
+    reward["floor"] = json!(1);
+    reward["act"] = json!(1);
+    reward["current_room"] = json!("Event");
+    reward["map"]["visited"] = json!([]);
+    reward["map"]["current"] = Value::Null;
+    let obs = sanitize(&reward, Context::CardReward).unwrap();
+    assert_eq!(
+        engine::reconstruct(&obs).err().unwrap().code,
+        "reconstruction"
+    );
+}
+
+#[test]
 fn live_ascension_admission_preserves_guards() {
-    for level in 0..=10 {
+    for level in 0..=11 {
         let mut combat = native_board();
         combat["run_state"]["ascension"] = json!(level);
-        assert_eq!(
-            native_current::sanitize(&combat).is_ok(),
-            matches!(level, 0..=5 | 7..=8 | 10)
-        );
+        assert_eq!(native_current::sanitize(&combat).is_ok(), level <= 10);
         for context in [Context::Combat, Context::CardReward, Context::Map] {
             let mut board = base(context);
             board["run_state"]["ascension"] = json!(level);
-            assert_eq!(
-                sanitize(&board, context).is_ok(),
-                matches!(level, 0..=5 | 7..=8 | 10)
-            );
+            assert_eq!(sanitize(&board, context).is_ok(), level <= 10);
         }
     }
 }
@@ -1816,7 +1865,7 @@ fn live_model_smoke_synthetic_wire_real_instinct() {
     let forced = engine::advise(&net, &sanitize(&entrance, Context::Map).unwrap()).unwrap();
     assert_eq!(forced["status"], "forced");
     assert_eq!(forced["legal_actions"][0]["action"]["room_type"], "Ancient");
-    for ascension in [0, 1, 2, 3, 10] {
+    for ascension in 0..=10 {
         for c in [Context::Combat, Context::CardReward, Context::Map] {
             let mut b = base(c);
             b["run_state"]["ascension"] = json!(ascension);

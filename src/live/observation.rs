@@ -306,10 +306,10 @@ pub(super) fn relic(value: &Value) -> Result<Value> {
     let id = string(&r, "id")?;
     primitive_fields(&r, &["name", "status"], short_text)?;
     primitive_fields(&r, &["is_wax", "is_melted"], Value::is_boolean)?;
-    if matches!(id, "TOY_BOX" | "POCKETWATCH" | "GOLDEN_COMPASS")
-        || r["is_wax"] == true
-        || r["is_melted"] == true
-    {
+    if matches!(
+        id.trim_start_matches("RELIC."),
+        "POCKETWATCH" | "GOLDEN_COMPASS"
+    ) {
         return Err(Failure::new(
             "unsupported_mechanic",
             "Relic needs additional observation or mapping",
@@ -615,7 +615,7 @@ fn run_state(value: &Value, context: Context) -> Result<Value> {
     if !super::supported_ascension(number(&run, "ascension", u8::MAX.into())?) {
         return Err(Failure::new(
             "unsupported_ascension",
-            "This bridge admits A0–A5, A7–A8 and A10",
+            "This bridge admits A0–A10",
         ));
     }
     number(&run, "gold", 100_000)?;
@@ -629,6 +629,16 @@ fn run_state(value: &Value, context: Context) -> Result<Value> {
     )?;
     run["master_deck"] = map_list(list(&run, "master_deck", 128)?, card)?;
     run["relics"] = map_list(list(&run, "relics", 128)?, relic)?;
+    if context == Context::Combat
+        && list(&run, "relics", 128)?
+            .iter()
+            .any(relics::toy_box_related)
+    {
+        return Err(Failure::new(
+            "unsupported_mechanic",
+            "Wax relics require native-current combat",
+        ));
+    }
     run["potions"] = map_list(list(&run, "potions", 16)?, potion)?;
     if slots != list(&run, "potions", 16)?.len() as u64
         || run["master_deck"].as_array().is_none_or(Vec::is_empty)
