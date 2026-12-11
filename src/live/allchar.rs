@@ -383,6 +383,13 @@ impl Cohort {
                 Context::Combat => "combat",
                 Context::CardReward => "card_reward",
                 Context::Map => "map",
+                Context::Shop => "shop",
+                Context::ShopRemoval => "shop_removal",
+                Context::RestSite => "rest_site",
+                Context::RestUpgrade => "rest_upgrade",
+                Context::Event => "event",
+                Context::CombatChoice => "combat_choice",
+                Context::RunOffer => "run_offer",
             })
             .or_default()
             .add(outcome);
@@ -796,6 +803,104 @@ mod tests {
             driver.apply(&mut rm, &action, kind).unwrap();
         }
         panic!("No combat")
+    }
+
+    #[test]
+    #[ignore = "requires original Ironclad weights"]
+    fn toy_box_model_smoke_restores_map_and_card_reward_after_each_melt() {
+        use sts2_core::RelicId::*;
+        let _scope = sts2_e2e::build::Scope::enter(BUILD);
+        let net = model::load(&model::default_weights()).unwrap();
+        let mut run = new_run_for(742090, CharacterId::Ironclad, 3);
+        run.debug_park_at_act_entrance(2, 16).unwrap();
+        let wax = [
+            RedSkull,
+            BookOfFiveRings,
+            Permafrost,
+            VenerableTeaSet,
+            MercuryHourglass,
+        ];
+        run.run_state.relics.push(ToyBox);
+        run.run_state.relics.extend(wax);
+        run.run_state.wax_relics.extend(wax);
+        for count in 0..=15 {
+            run.run_state.relic_counters.insert(ToyBox, count);
+            if count > 0 && count % sts2_content::relics::shop_event::TOY_BOX_COMBATS == 0 {
+                run.run_state.melt_next_wax_relic().unwrap();
+            }
+            for ctx in [Context::Map, Context::CardReward] {
+                let mut original = run.clone();
+                if ctx == Context::CardReward {
+                    let map = original.run_state.current_act_map.as_ref().unwrap();
+                    let coord = map
+                        .points
+                        .iter()
+                        .find(|p| {
+                            p.coord.row == 1
+                                && p.point_type == sts2_core::map::MapPointType::Monster
+                        })
+                        .unwrap()
+                        .coord;
+                    original
+                        .debug_place_on_map(2, coord, vec![coord], 2, 17)
+                        .unwrap();
+                    sts2_wire::graft::open_card_offer(
+                        &mut original,
+                        &json!(["ANGER", "SHRUG_IT_OFF"]),
+                        true,
+                        false,
+                        None,
+                    )
+                    .unwrap();
+                }
+                let Next::Decision(decision) = Driver::new(0).peek(&mut original) else {
+                    panic!("Missing {ctx:?} decision");
+                };
+                let raw = sim_observation::screen(&original, ctx, &decision.actions).unwrap();
+                let obs = observation::sanitize(&raw, ctx).unwrap();
+                let rebuilt = engine::reconstruct(&obs).unwrap();
+                assert_eq!(rebuilt.run_state.wax_relics, run.run_state.wax_relics);
+                assert_eq!(rebuilt.run_state.melted_relics, run.run_state.melted_relics);
+                assert_eq!(rebuilt.run_state.relic_counters[&ToyBox], count);
+                assert!(
+                    matches!(
+                        compare_screen(&net, &original, &obs, &decision).unwrap(),
+                        Parity::ScreenExact
+                    ),
+                    "{count} {ctx:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires the original AllChar weights"]
+    fn allchar_model_smoke_neow_card_reward_and_nested_event_fights() {
+        let _scope = sts2_e2e::build::Scope::enter(BUILD);
+        let mut models = LiveModels::new(model::load(&model::default_weights()).unwrap(), None);
+        let net = models.selected(CharacterId::Defect).unwrap();
+        // The original policy picks a card at the entrance and later enters
+        // Punch Off (A6) or Dense Vegetation (A9) from a question mark.
+        for (level, seed, fights) in [(6, 892715, 10), (9, 895715, 15)] {
+            let mut cohort = Cohort::default();
+            walk(
+                net,
+                new_run_for(seed, CharacterId::Defect, level),
+                seed,
+                100,
+                &mut cohort,
+                &mut BTreeSet::new(),
+                false,
+            )
+            .unwrap();
+            assert!(cohort.blocked.is_empty(), "A{level}: {:?}", cohort.blocked);
+            let event = &cohort.combat_by_tier["Event"];
+            assert_eq!(event.ok + event.forced, fights);
+            assert_eq!(event.combat_oracle_blocked, 0);
+            let rewards = &cohort.contexts["card_reward"];
+            assert!(rewards.ok > 0);
+            assert_eq!(rewards.ok, rewards.screen_policy_exact);
+        }
     }
 
     #[test]

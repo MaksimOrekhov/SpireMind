@@ -258,6 +258,15 @@ fn model_smoke_real_inference_and_observation_boundary() {
                         assert!(legal.iter().any(|action| action["detail"]["skip"] == true));
                     }
                 }
+                Context::Shop
+                | Context::ShopRemoval
+                | Context::RestSite
+                | Context::RestUpgrade
+                | Context::Event
+                | Context::CombatChoice
+                | Context::RunOffer => {
+                    unreachable!("SM-01 contexts only");
+                }
             }
             println!(
                 "{context:?} row={} actions={} masked_class={reference} upstream_class={original} best={}",

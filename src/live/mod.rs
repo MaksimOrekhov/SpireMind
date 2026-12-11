@@ -1,14 +1,19 @@
 mod advisor_experiment;
 pub(crate) mod allchar;
+mod combat_choice;
 pub(crate) mod compatibility;
 mod diagnostics;
 mod engine;
+mod event;
 mod hud;
 mod native_current;
 mod observation;
 mod powers;
 mod relics;
+mod rest;
+mod rewards;
 mod session;
+mod shop;
 mod sim_observation;
 #[cfg(test)]
 mod tests;
@@ -37,7 +42,7 @@ const READ_POLL: Duration = Duration::from_millis(50);
 const RECONNECT: Duration = Duration::from_millis(500);
 
 fn supported_ascension(level: u64) -> bool {
-    matches!(level, 0..=3 | 10)
+    level <= 10
 }
 
 struct Job {
@@ -193,6 +198,42 @@ fn label(a: &Value) -> String {
             a["col"]
         ),
         Some("end_turn") => "End turn".to_owned(),
+        Some("shop_leave") => "Finish shopping".to_owned(),
+        Some("shop_offer") if a["shop_kind"] == "remove_card" => format!(
+            "Remove {} ({} gold)",
+            a["removal_card"]["name"].as_str().unwrap_or("?"),
+            a["price"]
+        ),
+        Some("shop_offer") => format!(
+            "Buy {} ({} gold)",
+            a["name"].as_str().unwrap_or("?"),
+            a["price"]
+        ),
+        Some("shop_remove_pick") => format!(
+            "Remove {} (offer {})",
+            a["name"].as_str().unwrap_or("?"),
+            a["offer_index"]
+        ),
+        Some("rest_option") => a["name"].as_str().unwrap_or("?").to_owned(),
+        Some("event_option") => a["name"].as_str().unwrap_or("?").to_owned(),
+        Some("run_offer") => a["name"].as_str().unwrap_or("?").to_owned(),
+        Some("rest_upgrade_pick") => format!("Upgrade {}", a["name"].as_str().unwrap_or("?")),
+        Some("combat_choice_pick") => format!(
+            "{} {}",
+            match a["choice_kind"].as_str() {
+                Some("upgrade") => "Upgrade",
+                Some("exhaust") => "Exhaust",
+                Some("discard") => "Discard",
+                Some("return") => "Return to hand",
+                Some("put_back") => "Put on top",
+                Some("retain") => "Retain",
+                _ => "Choose",
+            },
+            a["name"].as_str().unwrap_or("?")
+        ),
+        Some("combat_choice_confirm") if a["selected_count"] == 0 => "Skip selection".to_owned(),
+        Some("combat_choice_confirm") => "Confirm selected cards".to_owned(),
+        Some("rest_leave") => "Continue".to_owned(),
         Some("skip") => "Skip".to_owned(),
         _ => "Unknown action".to_owned(),
     };
@@ -705,7 +746,9 @@ pub fn sanitize_file(input: &Path, output: &Path) -> Result<Value> {
 }
 
 fn sanitize_capture(raw: &Value) -> Result<Observation> {
-    if raw.get("native_current").is_some() {
+    if raw["advice_for"] == "combat_choice" {
+        combat_choice::sanitize(raw)
+    } else if raw.get("native_current").is_some() {
         native_current::sanitize(raw)
     } else {
         observation::sanitize(raw, observation::context(raw)?)
@@ -714,7 +757,12 @@ fn sanitize_capture(raw: &Value) -> Result<Observation> {
 
 fn advise(models: &mut model::LiveModels, obs: &Observation) -> Result<Value> {
     let character = model::observed_character(&obs.board["run_state"])?;
-    engine::advise(models.selected(character)?, obs)
+    let net = models.selected(character)?;
+    if obs.context == crate::contract::Context::CombatChoice {
+        combat_choice::advise(net, obs)
+    } else {
+        engine::advise(net, obs)
+    }
 }
 
 pub fn replay(mut models: model::LiveModels, files: &[PathBuf]) -> Result<(Value, bool)> {

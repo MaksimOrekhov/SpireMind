@@ -1,0 +1,72 @@
+--- a/spire-mentor-mod/SimScreenAdvice.cs
++++ b/spire-mentor-mod/SimScreenAdvice.cs
+@@ -157,7 +157,7 @@
+     public Control? SkipNode;
+ }
+-
++
+-internal static class SimScreenAdvice
++internal static partial class SimScreenAdvice
+ {
+     /// <summary>
+     /// Describe the decision the player is being asked right now -- the map,
+@@ -234,7 +234,8 @@
+             {
+                 NCardRewardSelectionScreen reward => DescribeCardReward(reward),
+                 NChooseACardSelectionScreen choose => DescribeChooseACard(choose),
+-                NCardGridSelectionScreen grid => DescribeCardSelect(grid),
++                NCardGridSelectionScreen grid => (SpireMindCurrentSchema.HudEnabled
++                    ? DescribeObservedShopRemoval(grid, mapWitnessOnly) : null) ?? DescribeCardSelect(grid),
+                 NRewardsScreen loot => DescribeRewards(loot),
+                 NChooseARelicSelection relic => DescribeRelicChoice(relic),
+                 NChooseABundleSelectionScreen bundle => DescribeBundle(bundle),
+@@ -259,7 +260,7 @@
+         // the run's own screens, so they are only consulted once nothing
+         // is stacked on top of them. (The map is handled above: it is the
+         // one run screen the game itself ranks over the stack.)
+-        return Try(DescribeShop, nameof(DescribeShop))
++        return Try(() => DescribeShop(mapWitnessOnly), nameof(DescribeShop))
+             ?? Try(DescribeEvent, nameof(DescribeEvent))
+             // Below DescribeEvent, not above it: the Fake Merchant's own event
+             // can still raise ordinary option buttons (it starts a fight if
+@@ -1397,7 +1398,7 @@
+     // Shop (what to buy with the gold you have)
+     // ------------------------------------------------------------------
+-
++
+-    private static SimScreenDecision? DescribeShop()
++    private static SimScreenDecision? DescribeShop(bool witnessOnly)
+     {
+         // By type, not by node path: v0.113.0 renamed the room node
+         // (SimRoomNodes.MerchantRoom).
+@@ -1411,6 +1412,8 @@
+         {
+             return null;
+         }
++        if (SpireMindCurrentSchema.HudEnabled)
++            return DescribeObservedShop(room, runState, witnessOnly);
+         // Leaving takes two clicks 300 ms apart (close the shopfront, then
+         // proceed), and the 500 ms poll lands inside that window: it saw a
+         // closed inventory, re-opened it, and the Proceed we were about to
+--- a/spire-mentor-mod/SimAdvisor.cs
++++ b/spire-mentor-mod/SimAdvisor.cs
+@@ -3287,7 +3287,7 @@
+     /// advice_request (PROTOCOL.md section 5): coach 2 = chips plus the v5.1
+     /// recap / autopsy records.</summary>
+     private static Dictionary<string, object> ModCapabilities() =>
+-        new() { ["spiremind_hud"] = SpireMindHudPacket.WireVersion, ["spiremind_hud_metrics"] = 1, ["coach"] = 2, ["spiremind_lease"] = 1, ["spiremind_power_visibility"] = 1, ["spiremind_card_status"] = 1, ["spiremind_potion_targets"] = 1, ["spiremind_relic_witness"] = 1, ["spiremind_power_tooltip"] = 1, ["spiremind_allchar"] = SpireMindCurrentSchema.Enabled ? 1 : 0, ["spiremind_native_current"] = SpireMindCurrentSchema.Enabled ? SpireMindCurrent.Version : 0 };
++        new() { ["spiremind_shop"] = 1, ["spiremind_hud"] = SpireMindHudPacket.WireVersion, ["spiremind_hud_metrics"] = 1, ["coach"] = 2, ["spiremind_lease"] = 1, ["spiremind_power_visibility"] = 1, ["spiremind_card_status"] = 1, ["spiremind_potion_targets"] = 1, ["spiremind_relic_witness"] = 1, ["spiremind_power_tooltip"] = 1, ["spiremind_allchar"] = SpireMindCurrentSchema.Enabled ? 1 : 0, ["spiremind_native_current"] = SpireMindCurrentSchema.Enabled ? SpireMindCurrent.Version : 0 };
+-
++
+     private static string? ObserverKey(SimScreenDecision screen) =>
+         SpireMindCurrent.ScreenKey(screen.AdviceFor, screen.SignatureOrDefault, screen.State);
+--- a/spire-mentor-mod/MainFile.cs
++++ b/spire-mentor-mod/MainFile.cs
+@@ -223,6 +223,7 @@
+         ApplyPatch(typeof(HotkeyResetPatch));
+         ApplyPatch(typeof(HumanEndTurnPatch));
+         ApplyPatch(typeof(ChooseACardOfferPatch));
++        ApplyPatch(typeof(SpireMindMerchantChanges));
+         BridgeServer.Instance.Start(9002);
+         TaskHelper.RunSafely(SimHotkeys.InstallWhenReadyAsync());
+         SimAdvisor.Instance.Prime();

@@ -30,8 +30,42 @@ internal static class SpireMindCurrent
 
     internal static bool IsSettled(int? resolvingCards) => resolvingCards == 0;
 
+    internal static string ShopKey(string context, Dictionary<string, object> state) =>
+        Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            Context = context,
+            Gold = state.GetValueOrDefault("shop_gold"),
+            Slots = state.GetValueOrDefault("shop_slots"),
+            Cards = state.GetValueOrDefault("removal_cards"),
+            CanCancel = state.GetValueOrDefault("can_cancel_removal"),
+            RemovalPrice = state.GetValueOrDefault("removal_price"),
+            Run = state.GetValueOrDefault("shop_witness"),
+        })));
+
+    internal static string RestKey(string context, Dictionary<string, object> state) =>
+        Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            Context = context,
+            Options = state.GetValueOrDefault("rest_options"),
+            Cards = state.GetValueOrDefault("rest_cards"),
+            Taken = state.GetValueOrDefault("rest_taken"),
+            CanLeave = state.GetValueOrDefault("rest_can_leave"),
+            CanCancel = state.GetValueOrDefault("rest_can_cancel"),
+            Run = state.GetValueOrDefault("rest_witness"),
+        })));
+
     internal static string? ScreenKey(string context, string signature, Dictionary<string, object> state)
     {
+        if (context is "shop" or "shop_removal")
+            return state.ContainsKey("shop_slots") && signature.Length == 64 ? signature : null;
+        if (context is "rest_site" or "rest_upgrade")
+            return state.ContainsKey("rest_options") && signature.Length == 64 ? signature : null;
+        if (context == "event")
+            return state.ContainsKey("event_options") && signature.Length == 64 ? signature : null;
+        if (context == "combat_choice")
+            return state.ContainsKey("cards") && signature.Length == 64 ? signature : null;
+        if (context == "run_offer")
+            return state.ContainsKey("run_offers") && signature.Length == 64 ? signature : null;
         (string field, string[] keys) = context switch
         {
             "map_select" => ("nodes", MapKeyFields),
@@ -50,6 +84,36 @@ internal static class SpireMindCurrent
             Options = options.Select(option => keys.Select(key => option.GetValueOrDefault(key)).ToArray()),
         });
     }
+
+    internal static string EventKey(Dictionary<string, object> state, object run) =>
+        Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            Id = state.GetValueOrDefault("event_id"),
+            Page = state.GetValueOrDefault("event_page"),
+            Options = state.GetValueOrDefault("event_options"),
+            Trail = state.GetValueOrDefault("event_trail"),
+            Run = run,
+        })));
+
+    internal static string CombatChoiceKey(long before, Dictionary<string, object> state) =>
+        Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            Before = before,
+            Cards = state["cards"],
+            Current = state["current"],
+            Selected = state.GetValueOrDefault("selected"),
+            CanConfirm = state.GetValueOrDefault("can_confirm"),
+        })));
+
+    internal static string RunOfferKey(Dictionary<string, object> state, object run) =>
+        Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            Kind = state["offer_kind"],
+            Source = state["offer_source"],
+            Rows = state["run_offers"],
+            Potion = state.GetValueOrDefault("offered_potion"),
+            Run = run,
+        })));
 
     internal static JsonObject Combat(Dictionary<string, object> state)
     {

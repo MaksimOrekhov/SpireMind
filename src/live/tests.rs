@@ -15,6 +15,11 @@ use crate::{contract::Context, model};
 use clap::Parser;
 
 mod cold_start;
+mod combat_choice;
+mod event;
+mod rest;
+mod rewards;
+mod shop;
 
 // Hand-authored, artificial Advisor wire, not a capture from Slay the Spire 2.
 fn card(id: &str, name: &str, kind: &str, cost: u8, target: &str) -> Value {
@@ -34,6 +39,13 @@ fn base(context: Context) -> Value {
         Context::Map => "map_select",
         Context::CardReward => "card_reward",
         Context::Combat => "combat_action",
+        Context::Shop => "shop",
+        Context::ShopRemoval => "shop_removal",
+        Context::RestSite => "rest_site",
+        Context::RestUpgrade => "rest_upgrade",
+        Context::Event => "event",
+        Context::CombatChoice => "combat_choice",
+        Context::RunOffer => "run_offer",
     };
     let on_map = context == Context::Map;
     let mut b = json!({
@@ -68,6 +80,13 @@ fn base(context: Context) -> Value {
             }
             b["cards"] = json!(cards);
         }
+        Context::Shop
+        | Context::ShopRemoval
+        | Context::RestSite
+        | Context::RestUpgrade
+        | Context::Event
+        | Context::CombatChoice
+        | Context::RunOffer => {}
         Context::Combat => {
             b["room_type"] = json!("Monster");
             b["round"] = json!(1);
@@ -134,6 +153,83 @@ fn native_board() -> Value {
         card["instance_id"] = json!(100 + i);
     }
     b
+}
+
+#[test]
+fn native_current_keeps_test_subjects_observed_respawn_decision() {
+    use sts2_core::{card_by_uid, cards::CardId, run_manager::RunAction, runstate::RoomType};
+    use sts2_wire::{emit, graft, scenario};
+
+    let _scope = sts2_e2e::build::Scope::enter(model::BUILD);
+    let initial = native_current::sanitize(&native_board()).unwrap();
+    let mut run = engine::reconstruct(&initial).unwrap();
+    let mut fight = scenario::build_scenario_state_for_version(
+        model::BUILD,
+        7,
+        "Ironclad",
+        &["StrikeIronclad".to_owned(), "DefendIronclad".to_owned()],
+        80,
+        80,
+        &[],
+        &[],
+        "TEST_SUBJECT_BOSS",
+        0,
+        None,
+        None,
+    )
+    .unwrap();
+    let enemy = fight.enemy_uids[0];
+    fight
+        .creatures
+        .iter_mut()
+        .find(|c| c.id == enemy.0)
+        .unwrap()
+        .current_hp = 1;
+    let strike = fight
+        .player
+        .hand
+        .iter()
+        .position(|&uid| {
+            card_by_uid(&fight.cards, uid)
+                .is_some_and(|card| card.card_id == CardId::StrikeIronclad)
+        })
+        .unwrap();
+    run.debug_set_room_type(RoomType::Boss);
+    graft::set_combat_encounter(&mut run, "TEST_SUBJECT_BOSS").unwrap();
+    run.debug_enter_combat(fight, RoomType::Boss);
+    let _ = run.take_action(RunAction::PlayCard {
+        hand_idx: strike,
+        target: Some(0),
+    });
+    let fight = run.combat.as_mut().unwrap();
+    let boss = fight
+        .creatures
+        .iter_mut()
+        .find(|creature| creature.id == enemy.0)
+        .unwrap();
+    assert_eq!(boss.current_hp, 0);
+    // The pinned C# game advertises the complete Heal + Buff move
+    // immediately. The simulator may still hold only its leading icon.
+    let ai = boss.ai.as_mut().unwrap();
+    assert!(ai.force_current_state_by_name_unlogged("RESPAWN"));
+    boss.intent = ai
+        .current_move_opt()
+        .and_then(|current| current.intents.first().copied());
+    let fight = run.combat.as_ref().unwrap();
+    let expected = emit::legal_actions(fight);
+    let mut raw = super::advisor_experiment::allchar_frame(&run, fight).unwrap();
+    raw["enemies"][0]["current_move"] = json!("RESPAWN_MOVE");
+    let obs = native_current::sanitize(&raw).expect("a telegraphed respawn is still combat");
+    let restored = engine::reconstruct(&obs).unwrap_or_else(|e| panic!("{}", e.message));
+    assert_eq!(
+        engine::checked_actions(&obs, &restored).unwrap().0,
+        expected
+    );
+    raw["enemies"][0]["current_move"] = json!("BITE_MOVE");
+    assert_eq!(
+        native_current::sanitize(&raw).err().unwrap().code,
+        "native_current_unsettled"
+    );
 }
 
 fn change_native_future(b: &mut Value, axis: usize) {
@@ -1259,7 +1355,8 @@ fn synthetic_schema_and_game_gates() {
         ("/player_count", json!(2), "unsupported_run"),
         ("/run_state/game_mode", json!("blitz"), "unsupported_run"),
         ("/run_state/character", json!("FOOL"), "unsupported_run"),
-        ("/run_state/ascension", json!(4), "unsupported_ascension"),
+        ("/run_state/ascension", json!(11), "unsupported_ascension"),
+        ("/run_state/ascension", json!(255), "unsupported_ascension"),
         ("/can_skip", Value::Null, "schema_mismatch"),
         ("/cards/0/upgrade_level", json!(7), "schema_mismatch"),
     ] {
@@ -1278,6 +1375,10 @@ fn synthetic_schema_and_game_gates() {
         "unknown_field"
     );
     b["advice_for"] = json!("event");
+    assert_eq!(observation::context(&b).unwrap(), Context::Event);
+    assert!(matches!(observation::sanitize_live(&b, Context::Event),
+        Err(err) if err.code == "event_producer_required"));
+    b["advice_for"] = json!("treasure");
     assert_eq!(
         observation::context(&b).unwrap_err().code,
         "unsupported_state"
@@ -1665,21 +1766,71 @@ fn hud_caps_require_native_opt_in_and_project_only_class_representatives() {
 }
 
 #[test]
+fn toy_box_blocks_unconfirmed_wax_membership_and_ambiguous_counters() {
+    let mut raw = base(Context::CardReward);
+    raw["run_state"]["relics"] = json!([
+        {"id":"TOY_BOX","is_wax":false,"is_melted":false,"counter":1},
+        {"id":"RED_SKULL","is_wax":true,"is_melted":true},
+        {"id":"BOOK_OF_FIVE_RINGS","is_wax":true,"is_melted":false},
+        {"id":"PERMAFROST","is_wax":true,"is_melted":false},
+        {"id":"VENERABLE_TEA_SET","is_wax":true,"is_melted":false},
+        {"id":"MERCURY_HOURGLASS","is_wax":true,"is_melted":false}
+    ]);
+    let rebuild =
+        |frame: &Value| engine::reconstruct(&sanitize(frame, Context::CardReward).unwrap());
+    let rebuilt = rebuild(&raw).unwrap();
+    assert_eq!(
+        rebuilt.run_state.relic_counters[&sts2_core::RelicId::ToyBox],
+        4
+    );
+    for (index, key, value) in [
+        (0, "counter", json!(3)),
+        (0, "counter", Value::Null),
+        (0, "is_wax", json!(true)),
+        (1, "is_wax", json!(false)),
+        (3, "is_melted", json!(true)),
+        (4, "id", json!("PERMAFROST")),
+        (5, "is_melted", Value::Null),
+    ] {
+        let mut bad = raw.clone();
+        bad["run_state"]["relics"][index][key] = value;
+        assert!(rebuild(&bad).is_err(), "{index} {key}");
+    }
+    raw["run_state"]["relics"].as_array_mut().unwrap().pop();
+    assert!(rebuild(&raw).is_err());
+}
+
+#[test]
+fn live_does_not_infer_an_event_fight_or_an_entrance_reward() {
+    let mut combat = native_board();
+    combat["room_type"] = json!("Event");
+    combat["current_room"] = json!("Event");
+    combat["encounter_id"] = json!("PUNCH_OFF_EVENT_ENCOUNTER");
+    assert!(native_current::sanitize(&combat).is_err());
+
+    let mut reward = base(Context::CardReward);
+    reward["floor"] = json!(1);
+    reward["act"] = json!(1);
+    reward["current_room"] = json!("Event");
+    reward["map"]["visited"] = json!([]);
+    reward["map"]["current"] = Value::Null;
+    let obs = sanitize(&reward, Context::CardReward).unwrap();
+    assert_eq!(
+        engine::reconstruct(&obs).err().unwrap().code,
+        "reconstruction"
+    );
+}
+
+#[test]
 fn live_ascension_admission_preserves_guards() {
-    for level in 0..=10 {
+    for level in 0..=11 {
         let mut combat = native_board();
         combat["run_state"]["ascension"] = json!(level);
-        assert_eq!(
-            native_current::sanitize(&combat).is_ok(),
-            matches!(level, 0..=3 | 10)
-        );
+        assert_eq!(native_current::sanitize(&combat).is_ok(), level <= 10);
         for context in [Context::Combat, Context::CardReward, Context::Map] {
             let mut board = base(context);
             board["run_state"]["ascension"] = json!(level);
-            assert_eq!(
-                sanitize(&board, context).is_ok(),
-                matches!(level, 0..=3 | 10)
-            );
+            assert_eq!(sanitize(&board, context).is_ok(), level <= 10);
         }
     }
 }
@@ -1714,7 +1865,7 @@ fn live_model_smoke_synthetic_wire_real_instinct() {
     let forced = engine::advise(&net, &sanitize(&entrance, Context::Map).unwrap()).unwrap();
     assert_eq!(forced["status"], "forced");
     assert_eq!(forced["legal_actions"][0]["action"]["room_type"], "Ancient");
-    for ascension in [0, 1, 2, 3, 10] {
+    for ascension in 0..=10 {
         for c in [Context::Combat, Context::CardReward, Context::Map] {
             let mut b = base(c);
             b["run_state"]["ascension"] = json!(ascension);
@@ -1744,6 +1895,15 @@ fn live_model_smoke_synthetic_wire_real_instinct() {
                 }
                 Context::CardReward => assert!(legal.iter().any(|a| a["action"]["kind"] == "skip")),
                 Context::Map => assert_eq!(legal.len(), 2),
+                Context::Shop
+                | Context::ShopRemoval
+                | Context::RestSite
+                | Context::RestUpgrade
+                | Context::Event
+                | Context::CombatChoice
+                | Context::RunOffer => {
+                    unreachable!("SM-01 contexts only");
+                }
             }
             assert!(result["forward_ms"].as_f64().unwrap() > 0.0);
             println!(

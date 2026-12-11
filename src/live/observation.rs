@@ -306,10 +306,10 @@ pub(super) fn relic(value: &Value) -> Result<Value> {
     let id = string(&r, "id")?;
     primitive_fields(&r, &["name", "status"], short_text)?;
     primitive_fields(&r, &["is_wax", "is_melted"], Value::is_boolean)?;
-    if matches!(id, "TOY_BOX" | "POCKETWATCH" | "GOLDEN_COMPASS")
-        || r["is_wax"] == true
-        || r["is_melted"] == true
-    {
+    if matches!(
+        id.trim_start_matches("RELIC."),
+        "POCKETWATCH" | "GOLDEN_COMPASS"
+    ) {
         return Err(Failure::new(
             "unsupported_mechanic",
             "Relic needs additional observation or mapping",
@@ -612,10 +612,10 @@ fn run_state(value: &Value, context: Context) -> Result<Value> {
             "A standard solo run is required and other characters need native-current for combat",
         ));
     }
-    if !super::supported_ascension(number(&run, "ascension", 10)?) {
+    if !super::supported_ascension(number(&run, "ascension", u8::MAX.into())?) {
         return Err(Failure::new(
             "unsupported_ascension",
-            "Only A0–A3 and A10 are admitted by this bridge",
+            "This bridge admits A0–A10",
         ));
     }
     number(&run, "gold", 100_000)?;
@@ -629,6 +629,16 @@ fn run_state(value: &Value, context: Context) -> Result<Value> {
     )?;
     run["master_deck"] = map_list(list(&run, "master_deck", 128)?, card)?;
     run["relics"] = map_list(list(&run, "relics", 128)?, relic)?;
+    if context == Context::Combat
+        && list(&run, "relics", 128)?
+            .iter()
+            .any(relics::toy_box_related)
+    {
+        return Err(Failure::new(
+            "unsupported_mechanic",
+            "Wax relics require native-current combat",
+        ));
+    }
     run["potions"] = map_list(list(&run, "potions", 16)?, potion)?;
     if slots != list(&run, "potions", 16)?.len() as u64
         || run["master_deck"].as_array().is_none_or(Vec::is_empty)
@@ -644,19 +654,75 @@ pub fn context(value: &Value) -> Result<Context> {
         "combat_action" => Ok(Context::Combat),
         "card_reward" => Ok(Context::CardReward),
         "map_select" => Ok(Context::Map),
+        "shop" => Ok(Context::Shop),
+        "shop_removal" => Ok(Context::ShopRemoval),
+        "rest_site" => Ok(Context::RestSite),
+        "rest_upgrade" => Ok(Context::RestUpgrade),
+        "event" => Ok(Context::Event),
+        "combat_choice" => Ok(Context::CombatChoice),
+        "run_offer" => Ok(Context::RunOffer),
         _ => Err(Failure::new(
             "unsupported_state",
-            "This screen is outside SM-02",
+            "The live advisor does not support this screen",
         )),
     }
 }
 
 pub fn sanitize(raw: &Value, context: Context) -> Result<Observation> {
+    if context == Context::CombatChoice {
+        return super::combat_choice::sanitize(raw);
+    }
     project(raw, context, power, true)
 }
 
 pub(super) fn sanitize_live(raw: &Value, context: Context) -> Result<Observation> {
     confirm_power_capability(raw)?;
+    if context == Context::CombatChoice {
+        return Err(Failure::new(
+            "combat_choice_producer_required",
+            "Combat choices require the versioned native choice producer",
+        ));
+    }
+    if context == Context::RunOffer
+        && (raw["capabilities"][super::rewards::CAPABILITY] != 1
+            || raw["capabilities"][super::native_current::CAPABILITY]
+                != super::native_current::VERSION)
+    {
+        return Err(Failure::new(
+            "run_offer_producer_required",
+            "Additional rewards require the versioned native offer producer",
+        ));
+    }
+    if matches!(context, Context::Shop | Context::ShopRemoval)
+        && (raw["capabilities"]["spiremind_shop"] != 1
+            || raw["capabilities"][super::native_current::CAPABILITY]
+                != super::native_current::VERSION)
+    {
+        return Err(Failure::new(
+            "shop_producer_required",
+            "Merchant observations require the passive native shop producer",
+        ));
+    }
+    if matches!(context, Context::RestSite | Context::RestUpgrade)
+        && (raw["capabilities"]["spiremind_rest"] != 1
+            || raw["capabilities"][super::native_current::CAPABILITY]
+                != super::native_current::VERSION)
+    {
+        return Err(Failure::new(
+            "rest_producer_required",
+            "Campfire observations require the passive native rest producer",
+        ));
+    }
+    if context == Context::Event
+        && (raw["capabilities"]["spiremind_event"] != 1
+            || raw["capabilities"][super::native_current::CAPABILITY]
+                != super::native_current::VERSION)
+    {
+        return Err(Failure::new(
+            "event_producer_required",
+            "Events require the passive native event producer",
+        ));
+    }
     if raw["capabilities"]["spiremind_relic_witness"] != 1
         && raw["run_state"]["relics"]
             .as_array()
@@ -719,7 +785,7 @@ fn project(
     }
     let mut b = object(
         raw,
-        "type advice_for state_id request_id game_version mod_version player_count act act_name floor current_room run_state map surface nodes cards can_skip player hand draw_pile discard_pile exhaust_pile play_pile draw_pile_count discard_pile_count exhaust_pile_count enemies potions available_actions round room_type encounter_id allies orbs orb_capacity pets combat turn",
+        "type advice_for state_id request_id game_version mod_version player_count act act_name floor current_room run_state map surface nodes cards can_skip player hand draw_pile discard_pile exhaust_pile play_pile draw_pile_count discard_pile_count exhaust_pile_count enemies potions available_actions round room_type encounter_id allies orbs orb_capacity pets combat turn shop_slots removal_cards shop_gold can_cancel_removal removal_price rest_options rest_taken rest_cards rest_can_leave rest_can_cancel event_id event_page event_options event_trail offer_kind offer_source run_offers offered_potion",
         "seed seedless seedless_seed rng coop_rng combat_log capabilities brain language forecast encounter_queue event_queue",
         "advice_request",
     )?;
@@ -902,6 +968,11 @@ fn project(
         Context::Map => {
             b["nodes"] = map_list(list(&b, "nodes", 16)?, |n| node(n, false))?;
         }
+        Context::Shop | Context::ShopRemoval => super::shop::project(&mut b, context)?,
+        Context::RestSite | Context::RestUpgrade => super::rest::project(&mut b, context)?,
+        Context::Event => super::event::project(&mut b)?,
+        Context::RunOffer => super::rewards::project(&mut b)?,
+        Context::CombatChoice => unreachable!("combat choice has a separate projection"),
     }
     // The fields above allow the pinned shared envelope. Remove fields from
     // other contexts even when an input redundantly includes them.
@@ -912,6 +983,15 @@ fn project(
         }
         Context::CardReward => "cards can_skip",
         Context::Map => "nodes",
+        Context::Shop | Context::ShopRemoval => {
+            "shop_slots removal_cards shop_gold can_cancel_removal removal_price"
+        }
+        Context::RestSite | Context::RestUpgrade => {
+            "rest_options rest_taken rest_cards rest_can_leave rest_can_cancel"
+        }
+        Context::Event => "event_id event_page event_options event_trail",
+        Context::RunOffer => "offer_kind offer_source run_offers offered_potion",
+        Context::CombatChoice => unreachable!("combat choice has a separate projection"),
     };
     b.as_object_mut().unwrap().retain(|k, _| {
         mandatory

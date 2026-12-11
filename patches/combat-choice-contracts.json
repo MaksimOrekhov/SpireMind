@@ -1,0 +1,14 @@
+{
+  "ARMAMENTS": { "kind": "upgrade", "pile": "hand", "upgrade": 0, "prompt": "CHOOSE_CARD_UPGRADE_HEADER" },
+  "BURNING_PACT": { "kind": "exhaust", "pile": "hand", "prompt": "TO_EXHAUST" },
+  "TRUE_GRIT": { "kind": "exhaust", "pile": "hand", "upgrade": 1, "prompt": "TO_EXHAUST" },
+  "BRAND": { "kind": "exhaust", "pile": "hand", "prompt": "TO_EXHAUST" },
+  "SURVIVOR": { "kind": "discard", "pile": "hand", "prompt": "TO_DISCARD" },
+  "HIDDEN_DAGGERS": { "kind": "discard", "pile": "hand", "prompt": "TO_DISCARD", "min": 2, "max": 2 },
+  "PURITY": { "kind": "exhaust", "pile": "hand", "prompt": "PURITY.selectionScreenPrompt", "min": 0, "max": 3, "upgradedMax": 5 },
+  "HOLOGRAM": { "kind": "return", "pile": "discard_pile", "prompt": "HOLOGRAM.selectionScreenPrompt" },
+  "GRAVEBLAST": { "kind": "return", "pile": "discard_pile", "target": true, "prompt": "GRAVEBLAST.selectionScreenPrompt" },
+  "COSMIC_INDIFFERENCE": { "kind": "put_back", "pile": "discard_pile", "prompt": "COSMIC_INDIFFERENCE.selectionScreenPrompt" },
+  "HEADBUTT": { "kind": "put_back", "pile": "discard_pile", "target": true, "prompt": "HEADBUTT.selectionScreenPrompt" },
+  "SNAP": { "kind": "retain", "pile": "hand", "target": true, "prompt": "SNAP.selectionScreenPrompt" }
+}

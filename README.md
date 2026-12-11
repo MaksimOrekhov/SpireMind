@@ -37,7 +37,7 @@ cargo run --release --locked -- recommend map --seed 160000000
 
 ## SM-02. Советник для запущенной игры
 
-Live-клиент читает `advice_request` мода **Spire Mentor 0.11.10** с закреплённым расширением наблюдателя SpireMind. Допускаются стандартные одиночные забеги A0–A3 или A10 в игре `v0.111.0` (`41cef1ea`) или `v0.111.1` (`cc1f9462`). История живой валидации Ironclad приведена в [отчёте SM-02](docs/research/native-current-live-validation.md).
+Live-клиент читает `advice_request` мода **Spire Mentor 0.11.10** с закреплённым расширением наблюдателя SpireMind. Допускаются стандартные одиночные забеги A0–A10 в игре `v0.111.0` (`41cef1ea`) или `v0.111.1` (`cc1f9462`). A4–A9 проверены на офлайн-панели. Для A6 и A9 нужен CLI новее `cfc18d9`. [Живая валидация SM-02](docs/research/native-current-live-validation.md) · [Матрица SM-04](docs/research/sm04-expanded-decisions.md) · [Итоги SM-04](docs/research/sm04-final-validation.md)
 
 Встроенный HUD готовится командой `python scripts/prepare_observer.py --hud --output .local/hud-source`. Запустите клиент с `live --native-current --release-info <release_info.json>`. HUD автоматически согласует версию протокола с клиентом и переключается по F4. Его отдельная сборка включает только наблюдение и отображение. Для установки DLL требуется отдельное согласование. [Сборка, протокол, проверка и откат HUD](docs/research/native-current-hud.md)
 

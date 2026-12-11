@@ -1,0 +1,42 @@
+--- a/spire-mentor-mod/SimScreenAdvice.cs
++++ b/spire-mentor-mod/SimScreenAdvice.cs
+@@ -1425,22 +1425,8 @@
+-
++
+         Player? me = LocalContext.GetMe(runState);
+-
++
+-        // Show the stock ONCE per visit. Purchases go straight through the
+-        // merchant entry (the same call the autopilot handler makes), which
+-        // needs no UI at all -- so in advisor mode the shop was bought out
+-        // from behind a closed shopfront and the human watched the AI stare
+-        // at the merchant (reported 2026-08-06). But re-opening on every
+-        // poll trapped the human IN the shopfront: their back arrow closed
+-        // it and the next 500 ms poll shoved it open again (reported
+-        // 2026-08-21). One forced open per room instance; after that the
+-        // human owns the shopfront, and slot enumeration below works against
+-        // a closed inventory anyway.
+-        if (!room.Inventory.IsOpen && !ReferenceEquals(_shopfrontOpenedFor, room))
+-        {
+-            Logger.Log("[SimScreenAdvice] Opening the merchant inventory (once per visit).");
+-            _shopfrontOpenedFor = room;
+-            room.OpenInventory();
+-        }
++        if (!room.Inventory.IsOpen)
++            return null;
+-
++
+         // Same legality filter as the autopilot handler, including the
+         // potion gate (full belt, Sozu: an unbuyable potion would otherwise
+@@ -1608,9 +1594,6 @@
+     /// <summary>The shop whose two-click exit is currently in flight.</summary>
+     private static NMerchantRoom? _leavingShop;
+-
++
+-    /// <summary>The shop room whose shopfront we already force-opened once;
+-    /// afterwards the human may close it without us re-opening it.</summary>
+-    private static NMerchantRoom? _shopfrontOpenedFor;
+-
++
+     // ------------------------------------------------------------------
+     // Map (which node to walk to next)

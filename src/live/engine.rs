@@ -24,7 +24,11 @@ use sts2_e2e::{
 };
 use sts2_wire::emit::{self, run_manager as run_wire};
 
-use super::observation::{Observation, boolean, list, number, point, schema, string};
+use super::{
+    event,
+    observation::{Observation, boolean, list, number, point, schema, string},
+    rest, rewards, shop,
+};
 use crate::{
     Failure, Result,
     contract::{self, Context},
@@ -38,6 +42,15 @@ pub(super) enum Action {
     EndTurn,
     Reward(Option<u64>),
     Move(u64),
+    ShopBuy(shop::Item, u64),
+    ShopRemove(u64),
+    ShopLeave,
+    RemoveDeck(u64),
+    RestOption(u64),
+    SmithCard(u64),
+    EventChoice(u64),
+    BossRelic(u64),
+    PotionSwap(Option<u64>),
 }
 
 impl Action {
@@ -58,6 +71,17 @@ impl Action {
             }
             Some("pick_card_reward") => Ok(Self::Reward(optional("idx")?)),
             Some("move") => Ok(Self::Move(index("col")?)),
+            Some("shop_buy_card") => Ok(Self::ShopBuy(shop::Item::Card, index("idx")?)),
+            Some("shop_buy_relic") => Ok(Self::ShopBuy(shop::Item::Relic, index("idx")?)),
+            Some("shop_buy_potion") => Ok(Self::ShopBuy(shop::Item::Potion, index("idx")?)),
+            Some("shop_remove_card") => Ok(Self::ShopRemove(index("deck_idx")?)),
+            Some("leave_shop") => Ok(Self::ShopLeave),
+            Some("remove_deck_card") => Ok(Self::RemoveDeck(index("idx")?)),
+            Some("rest_option") => Ok(Self::RestOption(index("idx")?)),
+            Some("smith_card" | "upgrade_deck_card") => Ok(Self::SmithCard(index("idx")?)),
+            Some("event_choice") => Ok(Self::EventChoice(index("idx")?)),
+            Some("pick_boss_relic") => Ok(Self::BossRelic(index("idx")?)),
+            Some("potion_swap") => Ok(Self::PotionSwap(optional("discard_slot")?)),
             _ => Err(coverage("Engine action has no supported mapping")),
         }
     }
@@ -117,6 +141,13 @@ fn screen_actions(obs: &Observation, rm: &RunManager) -> Result<BTreeMap<Action,
     let b = &obs.board;
     let mut actions = BTreeMap::new();
     match obs.context {
+        Context::Shop | Context::ShopRemoval => return shop::actions(b, obs.context, rm),
+        Context::RestSite | Context::RestUpgrade => return rest::actions(b, obs.context, rm),
+        Context::Event => return event::actions(b, rm),
+        Context::RunOffer => return rewards::actions(b),
+        Context::CombatChoice => {
+            return Err(coverage("Combat choice requires the native choice path"));
+        }
         Context::Combat => {
             let hand = list(b, "hand", 32)?;
             let cs = rm
@@ -358,6 +389,7 @@ pub(super) fn check_telegraphs(b: &Value, rm: &mut RunManager, repair: bool) -> 
     }
     for (i, (e, row)) in enemies.iter().zip(emitted).enumerate() {
         if e["is_alive"] == false
+            && !(native && super::native_current::awaiting_test_subject_respawn(e))
             && !list(e, "powers", 64)?.iter().any(|power| {
                 super::powers::registry_id(power["id"].as_str().unwrap_or_default())
                     == Some(sts2_core::PowerKind::Illusion)
@@ -531,7 +563,10 @@ pub(super) fn reconstruct(obs: &Observation) -> Result<RunManager> {
         ));
     }
     board["seedless"] = json!(true);
-    if obs.context == Context::Map && board["map"]["current"].is_null() {
+    if (obs.context == Context::Map
+        || (obs.context == Context::RunOffer && board["offer_kind"] == "neow"))
+        && board["map"]["current"].is_null()
+    {
         let map = &board["map"];
         let start = list(map, "nodes", 256)?
             .iter()
@@ -564,6 +599,12 @@ pub(super) fn reconstruct(obs: &Observation) -> Result<RunManager> {
             "Upstream run graft: {}",
             notes.join(" | ")
         )));
+    }
+    if obs.context != Context::Combat {
+        super::relics::restore_toy_box(
+            list(&board["run_state"], "relics", 128)?,
+            &mut rm.run_state,
+        )?;
     }
     match obs.context {
         Context::Combat if board.get("native_current").is_some() => {
@@ -610,6 +651,15 @@ pub(super) fn reconstruct(obs: &Observation) -> Result<RunManager> {
             .map_err(|_| rebuild("Upstream could not reconstruct this card offer"))?;
         }
         Context::Map => {}
+        Context::Event => event::reconstruct(&board, &mut rm)?,
+        Context::RunOffer => rewards::reconstruct(&board, &mut rm)?,
+        Context::CombatChoice => {
+            return Err(rebuild("Combat choice requires the native choice path"));
+        }
+        Context::Shop | Context::ShopRemoval => shop::reconstruct(&board, obs.context, &mut rm)?,
+        Context::RestSite | Context::RestUpgrade => {
+            rest::reconstruct(&board, obs.context, &mut rm)?
+        }
     }
     Ok(rm)
 }
@@ -622,6 +672,11 @@ pub fn advise(net: &E2eNet, obs: &Observation) -> Result<Value> {
         return Ok(result);
     }
     let mut rm = reconstruct(obs)?;
+    if obs.context == Context::RestSite && rest::forced_proceed(&obs.board, &mut rm) {
+        return Ok(json!({"status":"forced","legal_actions":[
+            {"action_id":0,"action":{"kind":"rest_leave"}}
+        ],"forced_action_id":0}));
+    }
     let (rows, actions) = checked_actions(obs, &rm)?;
     if actions.len() == 1 {
         return Ok(json!({"status":"forced","legal_actions":actions,"forced_action_id":0}));
@@ -645,6 +700,11 @@ pub(super) fn checked_actions(obs: &Observation, rm: &RunManager) -> Result<(Val
                 .as_ref()
                 .ok_or_else(|| rebuild("Missing combat after graft"))?,
         ),
+        Context::RestUpgrade => json!(sts2_e2e::env::mask_rejectable(
+            rm,
+            "rest_site",
+            run_wire::available_actions(rm).as_array().unwrap().clone()
+        )),
         _ => run_wire::available_actions(rm),
     };
     let rows = engine
@@ -701,9 +761,16 @@ pub(super) fn checked_decision(
             "Upstream did not expose a scored decision for the full action set",
         ));
     };
-    if Context::from_dtype(decision.dtype).ok() != Some(obs.context)
-        || rows.as_array() != Some(&decision.actions)
-    {
+    let matching_context = match obs.context {
+        Context::Shop => decision.dtype == sts2_e2e::contracts::dt::SHOP,
+        Context::ShopRemoval => decision.dtype == sts2_e2e::contracts::dt::CARD_REMOVE,
+        Context::RestSite => decision.dtype == sts2_e2e::contracts::dt::REST,
+        Context::RestUpgrade => decision.dtype == sts2_e2e::contracts::dt::SMITH,
+        Context::Event => decision.dtype == sts2_e2e::contracts::dt::EVENT,
+        Context::RunOffer => rewards::dtype(&obs.board) == Some(decision.dtype),
+        context => Context::from_dtype(decision.dtype).ok() == Some(context),
+    };
+    if !matching_context || rows.as_array() != Some(&decision.actions) {
         return Err(coverage(
             "Model decision and visible game action sets differ",
         ));

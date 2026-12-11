@@ -83,7 +83,29 @@ fn suggestion(action: &Value, probability: &Value) -> Option<Value> {
         "potion" => json!({"slot":action["slot"], "potion_id":action["id"]}),
         "reward_card" => json!({"offer_index":action["offer_index"],"card_id":action["id"]}),
         "move" => json!({"row":action["row"],"col":action["col"]}),
-        "skip" | "end_turn" => json!({}),
+        "shop_offer" => {
+            let mut item = json!({
+                "offer_index":action["offer_index"],"instance_id":action["instance_id"],
+                "shop_kind":action["shop_kind"],"price":action["price"],
+            });
+            if action["shop_kind"] == "remove_card" {
+                item["deck_instance_id"] = action["removal_card"]["instance_id"].clone();
+            } else {
+                item["item_id"] = action["id"].clone();
+            }
+            item
+        }
+        "shop_remove_pick" => json!({
+            "offer_index":action["offer_index"],"instance_id":action["instance_id"],
+            "card_id":action["id"],"price":action["price"]
+        }),
+        "rest_option" | "event_option" => json!({"offer_index":action["offer_index"],
+            "instance_id":action["instance_id"],"item_id":action["id"]}),
+        "run_offer" => json!({"offer_index":action["offer_index"],
+            "instance_id":action["instance_id"],"item_id":action["id"],"slot":action["slot"]}),
+        "rest_upgrade_pick" | "combat_choice_pick" => json!({"offer_index":action["offer_index"],
+            "instance_id":action["instance_id"],"card_id":action["id"]}),
+        "skip" | "end_turn" | "shop_leave" | "rest_leave" | "combat_choice_confirm" => json!({}),
         _ => return None,
     };
     out["display_kind"] = json!(if kind == "play" { "card" } else { kind });

@@ -218,6 +218,19 @@ impl Session {
                 "Install the AllChar observer build for this character",
             ));
         }
+        if context == Context::CombatChoice {
+            if raw["capabilities"][super::combat_choice::CAPABILITY].as_u64()
+                != raw["choice_version"].as_u64()
+            {
+                return Err(Failure::new(
+                    "combat_choice_producer_required",
+                    "Combat choices require the versioned native choice producer",
+                ));
+            }
+            let observation = super::combat_choice::sanitize(raw)?;
+            super::native_current::require_live_card_history(&observation.board["before"])?;
+            return Ok(observation);
+        }
         if context != Context::Combat {
             return self.observe(raw, position);
         }

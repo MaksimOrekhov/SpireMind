@@ -1,0 +1,152 @@
+{
+  "AROMA_OF_CHAOS.pages.INITIAL.description": {
+    "options": {
+      "AROMA_OF_CHAOS.pages.INITIAL.options.LET_GO": {},
+      "AROMA_OF_CHAOS.pages.INITIAL.options.MAINTAIN_CONTROL": {}
+    }
+  },
+  "BRAIN_LEECH.pages.INITIAL.description": {
+    "options": {
+      "BRAIN_LEECH.pages.INITIAL.options.RIP": {
+        "RipHpLoss": "int"
+      },
+      "BRAIN_LEECH.pages.INITIAL.options.SHARE_KNOWLEDGE": {
+        "CardChoiceCount": "int",
+        "FromCardChoiceCount": "int"
+      }
+    }
+  },
+  "BYRDONIS_NEST.pages.INITIAL.description": {
+    "options": {
+      "BYRDONIS_NEST.pages.INITIAL.options.EAT": {
+        "MaxHp": "int"
+      },
+      "BYRDONIS_NEST.pages.INITIAL.options.TAKE": {
+        "Card": "BYRDONIS_EGG"
+      }
+    }
+  },
+  "DOORS_OF_LIGHT_AND_DARK.pages.INITIAL.description": {
+    "options": {
+      "DOORS_OF_LIGHT_AND_DARK.pages.INITIAL.options.DARK": {},
+      "DOORS_OF_LIGHT_AND_DARK.pages.INITIAL.options.LIGHT": {
+        "Cards": "int"
+      }
+    }
+  },
+  "DROWNING_BEACON.pages.INITIAL.description": {
+    "options": {
+      "DROWNING_BEACON.pages.INITIAL.options.BOTTLE": {
+        "Potion": "GLOWWATER_POTION"
+      },
+      "DROWNING_BEACON.pages.INITIAL.options.CLIMB": {
+        "HpLoss": "int",
+        "Relic": "FRESNEL_LENS"
+      }
+    }
+  },
+  "HUNGRY_FOR_MUSHROOMS.pages.INITIAL.description": {
+    "options": {
+      "HUNGRY_FOR_MUSHROOMS.pages.INITIAL.options.BIG_MUSHROOM": {},
+      "HUNGRY_FOR_MUSHROOMS.pages.INITIAL.options.FRAGRANT_MUSHROOM": {}
+    }
+  },
+  "INFESTED_AUTOMATON.pages.INITIAL.description": {
+    "options": {
+      "INFESTED_AUTOMATON.pages.INITIAL.options.STUDY": {},
+      "INFESTED_AUTOMATON.pages.INITIAL.options.TOUCH_CORE": {}
+    }
+  },
+  "POTION_COURIER.pages.INITIAL.description": {
+    "options": {
+      "POTION_COURIER.pages.INITIAL.options.GRAB_POTIONS": {
+        "FoulPotions": "int"
+      },
+      "POTION_COURIER.pages.INITIAL.options.RANSACK": {}
+    }
+  },
+  "PUNCH_OFF.pages.INITIAL.description": {
+    "options": {
+      "PUNCH_OFF.pages.INITIAL.options.I_CAN_TAKE_THEM": {},
+      "PUNCH_OFF.pages.INITIAL.options.NAB": {}
+    }
+  },
+  "REFLECTIONS.pages.INITIAL.description": {
+    "options": {
+      "REFLECTIONS.pages.INITIAL.options.SHATTER": {},
+      "REFLECTIONS.pages.INITIAL.options.TOUCH_A_MIRROR": {}
+    }
+  },
+  "ROOM_FULL_OF_CHEESE.pages.INITIAL.description": {
+    "options": {
+      "ROOM_FULL_OF_CHEESE.pages.INITIAL.options.GORGE": {},
+      "ROOM_FULL_OF_CHEESE.pages.INITIAL.options.SEARCH": {
+        "Damage": "int"
+      }
+    }
+  },
+  "SPIRIT_GRAFTER.pages.INITIAL.description": {
+    "options": {
+      "SPIRIT_GRAFTER.pages.INITIAL.options.LET_IT_IN": {
+        "LetItInHealAmount": "int"
+      },
+      "SPIRIT_GRAFTER.pages.INITIAL.options.REJECTION": {
+        "RejectionHpLoss": "int"
+      }
+    }
+  },
+  "THE_LANTERN_KEY.pages.INITIAL.description": {
+    "options": {
+      "THE_LANTERN_KEY.pages.INITIAL.options.KEEP_THE_KEY": {},
+      "THE_LANTERN_KEY.pages.INITIAL.options.RETURN_THE_KEY": {
+        "Gold": "int"
+      }
+    }
+  },
+  "THE_LEGENDS_WERE_TRUE.pages.INITIAL.description": {
+    "options": {
+      "THE_LEGENDS_WERE_TRUE.pages.INITIAL.options.NAB_THE_MAP": {},
+      "THE_LEGENDS_WERE_TRUE.pages.INITIAL.options.SLOWLY_FIND_AN_EXIT": {
+        "Damage": "int"
+      }
+    }
+  },
+  "TRASH_HEAP.pages.INITIAL.description": {
+    "options": {
+      "TRASH_HEAP.pages.INITIAL.options.DIVE_IN": {
+        "HpLoss": "int"
+      },
+      "TRASH_HEAP.pages.INITIAL.options.GRAB": {
+        "Gold": "int"
+      }
+    }
+  },
+  "UNREST_SITE.pages.INITIAL.description": {
+    "options": {
+      "UNREST_SITE.pages.INITIAL.options.KILL": {
+        "MaxHpLoss": "int"
+      },
+      "UNREST_SITE.pages.INITIAL.options.REST": {}
+    }
+  },
+  "WELLSPRING.pages.INITIAL.description": {
+    "options": {
+      "WELLSPRING.pages.INITIAL.options.BATHE": {
+        "BatheCurses": "int"
+      },
+      "WELLSPRING.pages.INITIAL.options.BOTTLE": {}
+    }
+  },
+  "THE_LANTERN_KEY.pages.KEEP_THE_KEY.description": {
+    "options": {
+      "THE_LANTERN_KEY.pages.KEEP_THE_KEY.options.FIGHT": {}
+    },
+    "after": "THE_LANTERN_KEY.pages.INITIAL.options.KEEP_THE_KEY"
+  },
+  "PUNCH_OFF.pages.I_CAN_TAKE_THEM.description": {
+    "options": {
+      "PUNCH_OFF.pages.I_CAN_TAKE_THEM.options.FIGHT": {}
+    },
+    "after": "PUNCH_OFF.pages.INITIAL.options.I_CAN_TAKE_THEM"
+  }
+}

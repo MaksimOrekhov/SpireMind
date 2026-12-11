@@ -6,9 +6,11 @@ use sts2_core::{
     cards::{CardType, TargetType, VarKey, effective_target_type},
     creature_by_id,
     event_log::EventLogEntry,
+    map::MapPointType,
     potion_effects,
     potions::PotionTargetType,
     run_manager::RunManager,
+    runstate::RoomType,
 };
 use sts2_e2e::snapshot;
 use sts2_wire::emit::{self, run_manager as run_wire};
@@ -310,13 +312,15 @@ pub(super) fn combat_from(rm: &RunManager, cs: &CombatState, actions: &Value) ->
             .ok_or_else(|| projection("Missing enemy species"))?
             .python_name();
         let alive = e.current_hp > 0;
-        let visible_revive = !alive
-            && rows(&wire["encounter"][i]["powers"])
-                .iter()
-                .any(|p| p["name"] == "ILLUSION")
-            && rows(&telegraphs[i]).len() == 1
-            && telegraphs[i][0]["kind"] == "Heal";
-        let intents = if alive || visible_revive {
+        let enemy_powers = rows(&wire["encounter"][i]["powers"]);
+        let shown = rows(&telegraphs[i]);
+        let visible_illusion = enemy_powers.iter().any(|p| p["name"] == "ILLUSION")
+            && shown.len() == 1
+            && shown[0]["kind"] == "Heal";
+        let visible_respawn = e.species == Some(sts2_core::MonsterKind::TestSubject)
+            && enemy_powers.iter().any(|p| p["name"] == "ADAPTABLE")
+            && shown.iter().any(|intent| intent["kind"] == "Heal");
+        let intents = if alive || visible_illusion || visible_respawn {
             rows(&telegraphs[i])
                 .iter()
                 .map(|intent| {
@@ -335,12 +339,17 @@ pub(super) fn combat_from(rm: &RunManager, cs: &CombatState, actions: &Value) ->
             "max_hp":e.max_hp,"block":e.block,"is_alive":alive,"is_hittable":cs.is_hittable_enemy(*uid),
             "powers":powers(&wire["encounter"][i]["powers"]),"intents":intents}));
     }
-    let room = format!(
-        "{:?}",
-        run.current_room
-            .ok_or_else(|| projection("No room"))?
-            .room_type
-    );
+    // The simulator keeps the parent Event room. SimCombatHandler sees
+    // the nested CombatRoom (EventEncounter::grants_base_room_rewards).
+    let parent = run.current_room.ok_or_else(|| projection("No room"))?;
+    let room = match (parent.room_type, &run.event_combat) {
+        (RoomType::Event, Some(_)) if run_wire::combat_encounter_id(rm).is_some() => {
+            RoomType::Monster
+        }
+        (RoomType::Event, _) => return Err(projection("Unconfirmed event combat")),
+        (kind, _) => kind,
+    };
+    let room = format!("{room:?}");
     let act = match run.act_index {
         1 => format!("{:?}", run.act1),
         2 => "Hive".to_owned(),
@@ -421,7 +430,10 @@ pub(super) fn screen(
     context: crate::contract::Context,
     actions: &[Value],
 ) -> Result<Value> {
-    use crate::contract::Context::{CardReward, Combat, Map};
+    use crate::contract::Context::{
+        CardReward, Combat, CombatChoice, Event, Map, RestSite, RestUpgrade, RunOffer, Shop,
+        ShopRemoval,
+    };
     let run = &rm.run_state;
     let belt: Vec<_> =
         (0..run.potion_belt_cap())
@@ -439,6 +451,10 @@ pub(super) fn screen(
             let id = relic.to_python_name();
             let value = i64::from(run.relic_counters.get(relic).copied().unwrap_or_default());
             let mut result = json!({"id":id,"name":id});
+            if run.relics.contains(&RelicId::ToyBox) {
+                result["is_wax"] = json!(run.wax_relics.contains(relic));
+                result["is_melted"] = json!(run.melted_relics.contains(relic));
+            }
             if let Some(counter) = snapshot::display_counter(id, value) {
                 result["counter"] = json!(counter);
             }
@@ -466,6 +482,28 @@ pub(super) fn screen(
     });
     match context {
         CardReward => {
+            // with_neow_start enters the act's start room without moving
+            // onto a grid point. Only the simulator owns this evidence.
+            if board["map"]["current"].is_null()
+                && run.act_index == 1
+                && run.game_floor() == 1
+                && run.neow_offers.is_some()
+                && run.visited_map_coords.is_empty()
+                && run
+                    .current_room
+                    .is_some_and(|r| r.room_type == RoomType::Event && r.map_coord.is_none())
+            {
+                let graph = run
+                    .current_act_map
+                    .as_ref()
+                    .ok_or_else(|| projection("No map"))?;
+                let start = graph
+                    .start
+                    .map(|i| graph.point(i))
+                    .filter(|p| p.point_type == MapPointType::Ancient && p.coord.row == 0)
+                    .ok_or_else(|| projection("Missing Ancient entrance"))?;
+                board["map"]["current"] = json!({"col":start.coord.col,"row":start.coord.row});
+            }
             let upgrades = rm.card_reward_upgraded_flags();
             let enchantments = run_wire::card_reward_option_enchantments(rm);
             let cards: Vec<_> = rm
@@ -519,6 +557,10 @@ pub(super) fn screen(
             board["nodes"] = json!(options);
         }
         Combat => return Err(projection("Combat needs the native board projector")),
+        Shop | ShopRemoval => return Err(projection("Merchant needs its own witness projector")),
+        RestSite | RestUpgrade | Event | CombatChoice | RunOffer => {
+            return Err(projection("This surface needs its own witness projector"));
+        }
     }
     Ok(board)
 }

@@ -13,6 +13,20 @@ pub enum Context {
     Combat,
     CardReward,
     Map,
+    #[value(skip)]
+    Shop,
+    #[value(skip)]
+    ShopRemoval,
+    #[value(skip)]
+    RestSite,
+    #[value(skip)]
+    RestUpgrade,
+    #[value(skip)]
+    Event,
+    #[value(skip)]
+    CombatChoice,
+    #[value(skip)]
+    RunOffer,
 }
 
 impl Context {
@@ -139,6 +153,15 @@ pub fn legal(d: &Decision, rm: &RunManager, context: Context) -> Result<Vec<Valu
                 .ok_or_else(|| malformed("Missing combat state"))?,
         ),
         Context::CardReward | Context::Map => emit_rm::available_actions(rm),
+        Context::Shop
+        | Context::ShopRemoval
+        | Context::RestSite
+        | Context::RestUpgrade
+        | Context::Event
+        | Context::CombatChoice
+        | Context::RunOffer => {
+            return Err(malformed("Expected an SM-01 context"));
+        }
     };
     let live_actions = live_actions
         .as_array()
@@ -151,6 +174,9 @@ pub fn legal(d: &Decision, rm: &RunManager, context: Context) -> Result<Vec<Valu
     d.actions.iter().enumerate().map(|(id, raw)| {
         let detail = match context {
             Context::Combat => card_action(d, rm, raw)?,
+            Context::Shop | Context::ShopRemoval | Context::RestSite | Context::RestUpgrade | Context::Event | Context::CombatChoice | Context::RunOffer => {
+                return Err(malformed("Expected an SM-01 context"));
+            }
             Context::Map => {
                 if raw["action"] != "move" {
                     return Err(malformed("Unexpected map navigation action"));

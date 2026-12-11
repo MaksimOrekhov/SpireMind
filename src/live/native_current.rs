@@ -308,7 +308,7 @@ fn verify_board(b: &Value) -> Result<()> {
     {
         return Err(fail(
             "unsupported_run",
-            "Native current supports standard solo runs at A0–A3 or A10",
+            "Native current supports standard solo runs at A0–A10",
         ));
     }
     if character == CharacterId::Regent {
@@ -398,7 +398,7 @@ fn verify_board(b: &Value) -> Result<()> {
         }
     }
     let mut ids = BTreeSet::new();
-    let mut alive = false;
+    let mut active = false;
     for enemy in list(b, "enemies", 32)? {
         if !ids.insert(number(enemy, "combat_id", u32::MAX.into())?) {
             return Err(schema("native current distinct enemy combat IDs"));
@@ -406,7 +406,7 @@ fn verify_board(b: &Value) -> Result<()> {
         string(enemy, "id")?;
         string(enemy, "name")?;
         stolen_cards(enemy)?;
-        alive |= boolean(enemy, "is_alive")?;
+        active |= boolean(enemy, "is_alive")? || awaiting_test_subject_respawn(enemy);
         boolean(enemy, "is_hittable")?;
         let max_hp = number(enemy, "max_hp", 100_000)?;
         number(enemy, "hp", max_hp)?;
@@ -427,13 +427,32 @@ fn verify_board(b: &Value) -> Result<()> {
         }
         verify_powers(enemy)?;
     }
-    if !alive {
+    if !active {
         return Err(fail(
             "native_current_unsettled",
             "No living enemy on the current frame",
         ));
     }
     Ok(())
+}
+
+pub(super) fn awaiting_test_subject_respawn(enemy: &Value) -> bool {
+    observation::monster_kind(enemy) == Some(MonsterKind::TestSubject)
+        && enemy["is_alive"] == false
+        && enemy["is_hittable"] == false
+        && enemy["hp"] == 0
+        && enemy["current_move"] == "RESPAWN_MOVE"
+        && enemy["powers"].as_array().is_some_and(|powers| {
+            powers.iter().any(|power| {
+                norm_id(&power["id"]) == "ADAPTABLE"
+                    && power["amount"].as_i64().is_some_and(|n| n > 0)
+            })
+        })
+        && enemy["intents"].as_array().is_some_and(|intents| {
+            intents
+                .iter()
+                .any(|intent| norm_id(&intent["intent_type"]) == "HEAL")
+        })
 }
 
 fn invalid_swipe() -> Failure {
@@ -718,6 +737,36 @@ pub(super) fn reconstruct(board: &Value, rm: &mut RunManager) -> Result<()> {
         ));
     }
     let mut fight = mirror.state;
+    for (row, uid) in list(board, "enemies", 32)?
+        .iter()
+        .zip(fight.enemy_uids.iter())
+    {
+        if !awaiting_test_subject_respawn(row) {
+            continue;
+        }
+        let enemy = fight
+            .creatures
+            .iter_mut()
+            .find(|creature| creature.id == uid.0)
+            .ok_or_else(|| fail("native_current_intent", "Missing the downed Test Subject"))?;
+        let ai = enemy.ai.as_mut().ok_or_else(|| {
+            fail(
+                "native_current_intent",
+                "Missing Test Subject's original move graph",
+            )
+        })?;
+        if !ai.force_current_state_by_name_unlogged("RESPAWN") {
+            return Err(fail(
+                "native_current_intent",
+                "Missing the native respawn move",
+            ));
+        }
+        // The live frame identifies the currently displayed move. Keep all
+        // restored counters and take both icons from the original move table.
+        enemy.intent = ai
+            .current_move_opt()
+            .and_then(|current| current.intents.first().copied());
+    }
     if fight.player.character != Some(rm.character_id) {
         return Err(fail(
             "native_current_character",
