@@ -320,3 +320,19 @@ var clear = SpireMindHudPacket.Parse(Read("""
     """)) ?? throw new Exception("missing clear");
 Check(!clear.Matches(7, 7, "a5", 12), "late clear cannot affect next result");
 Console.WriteLine("HUD message and read-only route checks passed");
+
+// Optional cross-language replay of display-only JSONL produced on loopback.
+if (args is ["--plans", string path])
+{
+    int accepted = 0;
+    foreach (string line in File.ReadLines(path))
+    {
+        var frame = Read(line);
+        Check(SpireMindHudPacket.ReadOnlyVerb(frame) == "spiremind_hud" &&
+            SpireMindHudPacket.Parse(frame) is { Status: "plan", Plan: not null },
+            "Rust plan rejected by the C# contract");
+        ++accepted;
+    }
+    Check(accepted > 0, "empty plan file");
+    Console.WriteLine($"Parsed {accepted} simulator preview packets");
+}
