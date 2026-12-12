@@ -2,6 +2,8 @@
 mod display;
 pub(super) use display::{TurnSlot, display_worker, preview_input};
 mod paired;
+mod scenarios;
+pub(crate) use scenarios::study;
 #[cfg(test)]
 mod tests;
 pub(crate) use paired::benchmark;
@@ -229,7 +231,7 @@ fn advance(before: &CombatState, a: &Action) -> Result<std::result::Result<Comba
     Ok(Ok(after))
 }
 
-#[derive(Serialize, Debug)]
+#[derive(Clone, Serialize, Debug)]
 struct Outcome {
     hp: i32,
     block: i32,
@@ -259,7 +261,7 @@ fn outcome(cs: &CombatState) -> Outcome {
     }
 }
 
-#[derive(Serialize, Debug)]
+#[derive(Clone, Serialize, Debug)]
 struct Line {
     root_action_id: usize,
     policy_probability: Option<f64>,
@@ -330,6 +332,16 @@ fn admits(greedy: &Line, challenger: &Line, cfg: Settings) -> bool {
 }
 
 fn search(root: &Root, budget: &Budget, cfg: Settings) -> Result<Search> {
+    enumerate(root, budget, cfg, |_| {})
+}
+
+// Only the offline ablation observes candidate lines before per-root pruning.
+fn enumerate(
+    root: &Root,
+    budget: &Budget,
+    cfg: Settings,
+    mut visit: impl FnMut(&Line),
+) -> Result<Search> {
     budget.check()?;
     let forced = [(0, 0.)];
     let starts = if root.priors.is_empty() {
@@ -431,6 +443,7 @@ fn search(root: &Root, budget: &Budget, cfg: Settings) -> Result<Search> {
                 after_prefix: outcome(&state),
                 ..line
             };
+            visit(&candidate);
             if candidate.beats(&line, cfg.prior) {
                 line = candidate
             }
@@ -438,6 +451,9 @@ fn search(root: &Root, budget: &Budget, cfg: Settings) -> Result<Search> {
         candidates.push(line);
     }
     budget.check()?;
+    for line in &candidates {
+        visit(line);
+    }
     let mut best = candidates.remove(0);
     for other in &mut candidates {
         // Never penalise an unknown outcome as a loss. Keep Instinct's

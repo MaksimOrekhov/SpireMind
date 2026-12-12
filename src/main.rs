@@ -56,6 +56,8 @@ enum Mode {
         #[arg(long, value_enum, default_value = "iteration1")]
         profile: live::planning::Profile,
     },
+    /// Fixed small offline study with matched synthetic worlds. No live input.
+    PlanScenarios,
     /// Paired simulator runs. No connection to the installed observer.
     PlanBenchmark {
         #[arg(long, value_enum, default_value = "iteration1")]
@@ -235,6 +237,9 @@ fn run(cli: Cli) -> Result<(Value, bool)> {
                 live::planning::capture(&mut models, &capture, budget_ms, profile)?,
                 true,
             ))
+        }
+        Mode::PlanScenarios => {
+            live::planning::study(&mut model::LiveModels::new(net, cli.allchar_weights))
         }
         Mode::PlanBenchmark {
             profile,

@@ -113,7 +113,7 @@ struct Arm {
     diagnose: bool,
 }
 
-fn incoming(cs: &CombatState) -> Option<i64> {
+pub(super) fn incoming(cs: &CombatState) -> Option<i64> {
     let rows = sts2_wire::emit::combat::enemy_telegraphs(cs).ok()?;
     let mut total = 0;
     for row in rows.as_array()? {

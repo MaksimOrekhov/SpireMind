@@ -2,6 +2,7 @@ import unittest
 
 from summarize_turn_panel import exact, interval, quantiles, report, strata
 from turn_panel import cases, HEROES
+from turn_scenarios import evaluate, ARMS, FIELDS
 
 
 class PairedTests(unittest.TestCase):
@@ -26,6 +27,20 @@ class PairedTests(unittest.TestCase):
         self.assertEqual(bad['bounds_pp'], [-100, 100])
         self.assertEqual(bad['complete'], 0)
         self.assertNotIn('exact_p', bad)
+
+    def test_scenarios_weight_positions_not_worlds(self):
+        def row(n, b_wins):
+            r = dict(hero='ironclad', belt='empty', threat='covered', changed=True, complete=n)
+            for horizon in ('next', 'second'):
+                for arm in ARMS:
+                    for field in FIELDS:
+                        r[f'{horizon}_{arm}_{field}'] = int(field == 'won' and arm == 'b' and b_wins)
+            return r
+        stats = evaluate([row(8, True), row(2, False), row(0, True)])
+        self.assertEqual(stats['all']['second']['b']['won'], .5)
+        self.assertEqual(stats['complete_positions'], 1)
+        self.assertEqual(stats['missing_positions'], 1)
+        self.assertFalse(stats['signal'])
 
     def test_strata_use_weaker_arm(self):
         def arm(n):
