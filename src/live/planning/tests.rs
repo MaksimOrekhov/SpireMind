@@ -35,7 +35,7 @@ fn plans_are_private_replayable_and_bound_to_instances() {
     let idx = root.actions.iter().position(|a| *a == first).unwrap();
     root.priors = vec![(idx, 1.)];
     let initial = root.fight.clone();
-    let s = search(&root, &unlimited()).unwrap();
+    let s = search(&root, &unlimited(), Profile::Iteration1.settings()).unwrap();
     assert!(s.lines_examined >= 2);
     assert_eq!(initial, root.fight);
     let mut replay = initial;
@@ -139,6 +139,7 @@ fn cancellation_and_deadline_never_publish_partial_search() {
                 cancelled: &AtomicBool::new(cancel),
                 deadline: Some(Instant::now()),
             },
+            Profile::Iteration1.settings(),
         );
         assert_eq!(result.err().unwrap().code, code);
     }
@@ -158,7 +159,7 @@ fn plan_model_smoke_matches_live_baseline_and_excludes_future_fields() {
             baseline["recommendations"][0]["representative_action_id"],
             root.greedy()
         );
-        let s = search(&root, &unlimited()).unwrap();
+        let s = search(&root, &unlimited(), Profile::Iteration1.settings()).unwrap();
         assert!(!s.alternatives.is_empty());
         assert!(s.lines_examined > 1);
         json!(s)
@@ -186,4 +187,47 @@ fn beaten_sentinel_does_not_count_as_a_billion_hp_heal() {
     enemy.max_hp = enemy.current_hp;
     assert_eq!(outcome(&fight).enemy_hp, before - removed);
     assert!(!fight.is_over);
+}
+
+#[test]
+fn conservative_gate_preserves_resources_and_uncertain_choices() {
+    let line = |boundary, value| Line {
+        boundary,
+        policy_probability: Some(0.4),
+        root_action_id: 0,
+        confirmed: vec![json!({"kind":"card"})],
+        next_unresolved: None,
+        after_prefix: Outcome {
+            hp: 40,
+            energy: 0,
+            block: 3,
+            potions: 2,
+            enemy_hp: 11,
+            upstream_value: value,
+        },
+    };
+    let cfg = Profile::Conservative.settings();
+    let base = line(Stop::EndTurn, 0.);
+    assert!(!admits(&base, &line(Stop::EndTurn, 0.059), cfg));
+    assert!(admits(&base, &line(Stop::EndTurn, 0.061), cfg));
+    assert!(!admits(
+        &line(Stop::Unknown, 0.),
+        &line(Stop::EndTurn, 0.9),
+        cfg
+    ));
+    let mut win = line(Stop::Victory, 0.01);
+    assert!(admits(&base, &win, cfg));
+    assert!(!admits(&win, &win, cfg));
+    win.after_prefix.hp -= 1;
+    assert!(!admits(&base, &win, cfg));
+    win.after_prefix.hp += 1;
+    win.after_prefix.potions -= 1;
+    assert!(!admits(&base, &win, cfg));
+    win.after_prefix.potions += 1;
+    win.confirmed[0]["kind"] = json!("potion");
+    assert!(!admits(&base, &win, cfg));
+    assert!(admits(&line(Stop::Defeat, -1.), &win, cfg));
+    assert!(admits(&base, &win, Profile::Iteration1.settings()));
+    win.confirmed.clear();
+    assert!(!admits(&base, &win, cfg));
 }

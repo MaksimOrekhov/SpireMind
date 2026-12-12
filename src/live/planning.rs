@@ -23,12 +23,41 @@ use sts2_mcts::{
     turn_plan::{PlanCap, enumerate_plans},
 };
 
-const ROOTS: usize = 3;
 const DEPTH: usize = 8;
-const CAP: PlanCap = PlanCap {
-    max_plans: 16,
-    max_nodes: 32,
-};
+
+/// Frozen presets. Each ablation changes one factor relative to iteration 1.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum Profile {
+    #[default]
+    Iteration1,
+    Roots,
+    Nodes,
+    Suffixes,
+    Prior,
+    Conservative,
+}
+
+#[derive(Clone, Copy, Serialize)]
+struct Settings {
+    roots: usize,
+    max_nodes: usize,
+    max_plans: usize,
+    prior: f64,
+    margin: Option<f64>,
+}
+
+impl Profile {
+    fn settings(self) -> Settings {
+        Settings {
+            roots: if self == Self::Roots { 5 } else { 3 },
+            max_nodes: if self == Self::Nodes { 96 } else { 32 },
+            max_plans: if self == Self::Suffixes { 32 } else { 16 },
+            prior: if self == Self::Prior { 0.5 } else { 0.25 },
+            margin: (self == Self::Conservative).then_some(0.06),
+        }
+    }
+}
 
 struct Budget<'a> {
     cancelled: &'a AtomicBool,
@@ -77,7 +106,6 @@ fn prepare(net: &E2eNet, obs: &Observation) -> Result<Root> {
         let (logits, _) = model::forward(net, &d, &row)?;
         contract::rank(&d.classes, &d.members, &logits)?
             .into_iter()
-            .take(ROOTS)
             .map(|r| (r.representative_action_id, r.policy_probability))
             .collect()
     };
@@ -241,9 +269,9 @@ struct Line {
 }
 
 impl Line {
-    fn score(&self) -> f64 {
+    fn score(&self, prior: f64) -> f64 {
         f64::from(self.after_prefix.upstream_value)
-            + 0.25 * self.policy_probability.unwrap_or_default()
+            + prior * self.policy_probability.unwrap_or_default()
     }
     fn tier(&self) -> u8 {
         match self.boundary {
@@ -253,26 +281,59 @@ impl Line {
             _ => 1,
         }
     }
-    fn beats(&self, other: &Line) -> bool {
-        self.tier() > other.tier() || (self.tier() == other.tier() && self.score() > other.score())
+    fn beats(&self, other: &Line, prior: f64) -> bool {
+        self.tier() > other.tier()
+            || (self.tier() == other.tier() && self.score(prior) > other.score(prior))
     }
 }
 
 #[derive(Serialize)]
 struct Search {
+    vetoed: bool,
     best: Line,
     alternatives: Vec<Line>,
     lines_examined: usize,
     cap_hit: bool,
 }
 
-fn search(root: &Root, budget: &Budget) -> Result<Search> {
+// Compare the winning challenger to the original greedy branch. Preserve
+// the belt and HP as constraints, not another potion cost added to Q.
+fn admits(greedy: &Line, challenger: &Line, cfg: Settings) -> bool {
+    let Some(margin) = cfg.margin else {
+        return true;
+    };
+    if challenger.confirmed.is_empty() {
+        return false;
+    }
+    if greedy.boundary == Stop::Defeat && challenger.tier() >= 2 {
+        return true;
+    }
+    let first_drink = |line: &Line| {
+        line.confirmed
+            .first()
+            .is_some_and(|step| step["kind"] == "potion")
+    };
+    if challenger.after_prefix.potions < greedy.after_prefix.potions
+        || challenger.after_prefix.hp < greedy.after_prefix.hp
+        || (first_drink(challenger) && !first_drink(greedy))
+    {
+        return false;
+    }
+    if challenger.boundary == Stop::Victory && greedy.boundary != Stop::Victory {
+        return true;
+    }
+    greedy.boundary == Stop::EndTurn
+        && challenger.boundary == Stop::EndTurn
+        && challenger.score(cfg.prior) - greedy.score(cfg.prior) >= margin
+}
+
+fn search(root: &Root, budget: &Budget, cfg: Settings) -> Result<Search> {
     budget.check()?;
     let forced = [(0, 0.)];
     let starts = if root.priors.is_empty() {
         &forced[..]
     } else {
-        &root.priors
+        &root.priors[..cfg.roots.min(root.priors.len())]
     };
     let mut candidates = Vec::new();
     let mut lines_examined = 0;
@@ -316,7 +377,14 @@ fn search(root: &Root, budget: &Budget) -> Result<Search> {
             continue;
         }
         budget.check()?;
-        let suffixes = enumerate_plans(&child, HiddenInfoMode::BeliefDraw, CAP);
+        let suffixes = enumerate_plans(
+            &child,
+            HiddenInfoMode::BeliefDraw,
+            PlanCap {
+                max_nodes: cfg.max_nodes,
+                max_plans: cfg.max_plans,
+            },
+        );
         cap_hit |= suffixes.cap_hit;
         for suffix in suffixes.plans {
             lines_examined += 1;
@@ -361,7 +429,7 @@ fn search(root: &Root, budget: &Budget) -> Result<Search> {
                 after_prefix: outcome(&state),
                 ..line
             };
-            if candidate.beats(&line) {
+            if candidate.beats(&line, cfg.prior) {
                 line = candidate
             }
         }
@@ -373,12 +441,22 @@ fn search(root: &Root, budget: &Budget) -> Result<Search> {
         // Never penalise an unknown outcome as a loss. Keep Instinct's
         // unresolved first choice unless a deterministic win is available.
         if (other.tier() == 3 || best.tier() == 0 || (best.tier() == 2 && other.tier() == 2))
-            && other.beats(&best)
+            && other.beats(&best, cfg.prior)
         {
             std::mem::swap(&mut best, other)
         }
     }
+    let mut vetoed = false;
+    if let Some(greedy) = candidates
+        .iter_mut()
+        .find(|line| line.root_action_id == root.greedy())
+        && !admits(greedy, &best, cfg)
+    {
+        std::mem::swap(greedy, &mut best);
+        vetoed = true;
+    }
     Ok(Search {
+        vetoed,
         best,
         alternatives: candidates,
         lines_examined,
@@ -386,7 +464,12 @@ fn search(root: &Root, budget: &Budget) -> Result<Search> {
     })
 }
 
-pub(crate) fn capture(models: &mut LiveModels, path: &Path, ms: u64) -> Result<Value> {
+pub(crate) fn capture(
+    models: &mut LiveModels,
+    path: &Path,
+    ms: u64,
+    profile: Profile,
+) -> Result<Value> {
     let _scope = Scope::enter(BUILD);
     let obs = native_current::sanitize(&read_capture(path)?)?;
     let hero = model::observed_character(&obs.board["run_state"])?;
@@ -402,6 +485,7 @@ pub(crate) fn capture(models: &mut LiveModels, path: &Path, ms: u64) -> Result<V
             cancelled: &cancel,
             deadline: Some(at + Duration::from_millis(ms)),
         },
+        profile.settings(),
     );
     let elapsed = at.elapsed().as_secs_f64() * 1000.;
     let (plan, error) = match result {
@@ -409,7 +493,7 @@ pub(crate) fn capture(models: &mut LiveModels, path: &Path, ms: u64) -> Result<V
         Err(e) => (None, Some(e)),
     };
     Ok(
-        json!({"schema_version":1,"offline":true,"state_id":obs.board["state_id"],
+        json!({"schema_version":2,"offline":true,"profile":profile,"settings":profile.settings(),"state_id":obs.board["state_id"],
         "model":Checkpoint::for_character(hero).pin(),"before":outcome(&root.fight),
         "baseline":root.details[root.greedy()],"forced":root.priors.is_empty(),
         "baseline_ms":baseline_ms,"search_ms":elapsed,"plan":plan,"plan_error":error}),
