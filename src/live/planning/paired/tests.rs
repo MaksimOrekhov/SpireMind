@@ -141,3 +141,58 @@ fn all_heroes_plan_model_smoke_on_public_openings() {
         }
     }
 }
+
+#[test]
+fn generation_draw_and_choices_stop_on_every_hero() {
+    use CharacterId::*;
+    use sts2_core::{CardUid, cards::CardId::*};
+    let _scope = Scope::enter(BUILD);
+    for (hero, special) in [
+        (Ironclad, SwordBoomerang),
+        (Silent, Backflip),
+        (Defect, Coolheaded),
+        (Regent, PhotonCut),
+        (Necrobinder, GraveWarden),
+    ] {
+        let seed = 641120;
+        let mut rm = env::new_run_for(seed, hero, 0);
+        let mut driver = Driver::new(seed);
+        loop {
+            let (action, kind) = match driver.peek(&mut rm) {
+                Next::Terminal(_) => panic!("missing combat {hero:?}"),
+                Next::Decision(d) => d.member_action(0).unwrap(),
+                Next::Forced(f) => (f.action, f.kind),
+            };
+            if kind == ApplyKind::Combat {
+                break;
+            }
+            driver.apply(&mut rm, &action, kind).unwrap();
+        }
+        for (id, stop) in [
+            (Discovery, Stop::Unknown),
+            (special, Stop::Unknown),
+            (TrueGrit, Stop::Choice),
+        ] {
+            let mut cs = rm.combat.clone().unwrap();
+            blindfold::belief_root(&mut cs, 0);
+            let mut card = sts2_core::build_card_for_version(id, id == TrueGrit, BUILD).unwrap();
+            card.uid = CardUid::new(cs.cards.len() as u32 + 1).unwrap();
+            let index = cs.player.hand.len();
+            cs.player.hand.push(card.uid);
+            cs.cards.push(card);
+            let a = legal_actions(&cs)
+                .into_iter()
+                .find(
+                    |a| matches!(a,Action::PlayCard{hand_index,..} if *hand_index as usize==index),
+                )
+                .unwrap();
+            let before = cs.clone();
+            assert_eq!(
+                advance(&cs, &a).unwrap().unwrap_err(),
+                stop,
+                "{hero:?} {id:?}"
+            );
+            assert_eq!(before, cs);
+        }
+    }
+}

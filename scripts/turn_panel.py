@@ -2,6 +2,7 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import json
+import os
 from pathlib import Path
 import subprocess
 
@@ -25,7 +26,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('panel', choices=('development', 'holdout', 'regression'))
     parser.add_argument('output', type=Path)
-    parser.add_argument('--exe', type=Path, default=Path('target/release/spiremind'))
+    parser.add_argument('--exe', type=Path, default=Path('target/release') /
+                        ('spiremind.exe' if os.name == 'nt' else 'spiremind'))
     parser.add_argument('--workers', type=int, default=3)
     parser.add_argument('--profile', choices=PROFILES)
     args = parser.parse_args()
