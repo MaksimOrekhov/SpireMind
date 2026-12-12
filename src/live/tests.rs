@@ -1566,6 +1566,7 @@ fn synthetic_transport_writes_only_advice_ack_and_refuses_autopilot() {
         cache: Mutex::new(None),
         blocked_corpus: Mutex::new(None),
         wake: Condvar::new(),
+        plan_wake: None,
         terminal: Terminal { json: true },
         ttl: Duration::from_secs(1),
     };
@@ -1671,6 +1672,7 @@ fn synthetic_cancelled_result_never_enters_reuse_cache() {
         cache: Mutex::new(None),
         blocked_corpus: Mutex::new(None),
         wake: Condvar::new(),
+        plan_wake: None,
         terminal: Terminal { json: true },
         ttl: Duration::from_secs(1),
     };

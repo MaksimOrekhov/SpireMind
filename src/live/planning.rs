@@ -1,4 +1,6 @@
-//! Offline only. The planner has no access to the simulator driving a run.
+//! Only sanitized positions reach planning. Run evaluation is offline only.
+mod display;
+pub(super) use display::{TurnSlot, display_worker, preview_input};
 mod paired;
 #[cfg(test)]
 mod tests;

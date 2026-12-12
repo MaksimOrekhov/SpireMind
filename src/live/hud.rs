@@ -22,7 +22,7 @@ pub(super) fn render_clock() -> Option<i64> {
     None
 }
 
-fn frame(position: Position, status: &str) -> Value {
+pub(super) fn frame(position: Position, status: &str) -> Value {
     json!({
         "action": "spiremind_hud", "version": VERSION,
         "request_id": format!("a{}", position.request_id),
@@ -73,7 +73,7 @@ pub(super) fn result(position: Position, result: &Value) -> Option<Value> {
     Some(message)
 }
 
-fn suggestion(action: &Value, probability: &Value) -> Option<Value> {
+pub(super) fn suggestion(action: &Value, probability: &Value) -> Option<Value> {
     let kind = action["kind"].as_str()?;
     let mut out = match kind {
         "play" => json!({

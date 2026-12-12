@@ -241,6 +241,30 @@ const string hud = """
                     {"display_kind":"end_turn","policy_probability":0.2}]}
     """;
 var result = SpireMindHudPacket.Parse(Read(hud)) ?? throw new Exception("missing HUD result");
+const string plan = """
+    {"action":"spiremind_hud","version":1,"request_id":"a4","state_id":11,"status":"plan","context":"combat",
+     "plan":{"version":1,"boundary":"end_turn","energy_spent":1,"energy_left":0,"potions_used":1,
+       "hp":54,"block":8,"enemy_hp":12,"steps":[
+       {"display_kind":"card","hand_index":0,"instance_id":10,"card_id":"BASH","enemy_index":1,"combat_id":3},
+       {"display_kind":"potion","slot":2,"potion_id":"WEAK_POTION","enemy_index":1,"combat_id":3}]}}
+    """;
+var preview = SpireMindHudPacket.Parse(Read(plan)) ?? throw new Exception("plan was dropped");
+Check(preview.Suggestions == null && preview.Plan?.Steps.Length == 2 &&
+      preview.Matches(7, 7, "a4", 11) && !preview.Matches(7, 8, "a4", 11) &&
+      !preview.Matches(7, 7, "a5", 11) && !preview.Matches(7, 7, "a4", 12), "plan scoped to request");
+foreach (var bad in new[] {
+    plan.Replace("end_turn", "execute"),
+    plan.Replace("\"hp\":54,", ""),
+    plan.Replace("\"instance_id\":10,", ""),
+    plan.Replace("\"slot\":2,", ""),
+    plan.Replace("\"combat_id\":3", "\"combat_id\":null"),
+    plan.Replace("\"potions_used\":1", "\"potions_used\":0"),
+    plan.Replace("\"version\":1", "\"version\":2"),
+    plan.Replace("\"plan\":", "\"takeover\":true,\"plan\":"),
+    plan.Replace("\"status\":\"plan\"", "\"status\":\"clear\""),
+    plan.Replace("\"display_kind\":\"card\"", "\"display_kind\":\"card\",\"policy_probability\":0.4")
+})
+    Check(SpireMindHudPacket.Parse(Read(bad)) == null, "reject malformed or actionable plan");
 Check(result.Matches(7, 7, "a4", 11), "HUD result is correlated");
 Check(!result.Matches(7, 8, "a4", 11), "old connection discarded");
 Check(!result.Matches(7, 7, "a5", 12), "old state discarded");
