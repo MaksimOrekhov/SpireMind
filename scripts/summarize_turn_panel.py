@@ -82,7 +82,7 @@ def load(panel, folder, profile):
 def summary(pts):
     counts = Counter()
     for a in pts:
-        counts.update({k: v for k, v in a['stats'].items() if type(v) is int})
+        counts.update({k: v for k, v in a['stats'].items() if type(v) in (int, float)})
     counts.update(floors=sum(a['floor'] for a in pts), hp=sum(a['hp'] for a in pts),
                   won=sum(a['outcome'] == 'won' for a in pts),
                   act2=sum(a['act'] >= 2 for a in pts), act3=sum(a['act'] >= 3 for a in pts))
