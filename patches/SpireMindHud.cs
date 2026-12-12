@@ -21,6 +21,8 @@ internal sealed partial class SimAdvisor
     private sealed record HudDelivery(long Connection, SpireMindHudPacket Packet);
     private HudDelivery? _hudPending;
     private HudDelivery? _hudCurrent;
+    private HudDelivery? _planPending;
+    private SpireMindTurn? _preview;
     private SpireMindLease? _hudLease;
     private ulong _hudConfirmedAt;
     private bool _hudHidden;
@@ -44,6 +46,12 @@ internal sealed partial class SimAdvisor
     internal void ReceiveSpireMindHud(long connection, SpireMindHudPacket packet)
     {
         var delivery = new HudDelivery(connection, packet);
+        // Keep the baseline mailbox intact even if both arrive before a frame.
+        if (packet.Status == "plan")
+        {
+            Interlocked.Exchange(ref _planPending, delivery);
+            return;
+        }
         while (true)
         {
             HudDelivery? old = Volatile.Read(ref _hudPending);
@@ -68,6 +76,8 @@ internal sealed partial class SimAdvisor
     private void RetireSpireMindHud()
     {
         _hudLease = null;
+        _preview = null;
+        Interlocked.Exchange(ref _planPending, null);
         _hudCurrent = null;
         _hudAwaitingDraw = null;
         _hudMeasuredDraw = null;
@@ -112,9 +122,19 @@ internal sealed partial class SimAdvisor
                     RetireSpireMindHud();
                 else
                 {
+                    _preview = null;
                     _hudCurrent = pending;
                     _hudDirty = true;
                 }
+            }
+            bool append = false;
+            if (Volatile.Read(ref _planPending) != null &&
+                Interlocked.Exchange(ref _planPending, null) is { } preview &&
+                _preview == null && _hudCurrent is { Packet.Context: "combat", Packet.Status: "ok" } baseline &&
+                HudMatches(baseline, connection) && HudMatches(preview, connection))
+            {
+                _preview = preview.Packet.Plan;
+                append = true;
             }
             if (!_hudDirty && _hudCurrent == null)
                 return;
@@ -138,20 +158,25 @@ internal sealed partial class SimAdvisor
                     _hudCurrent = null;
                     _hudDirty = true;
                 }
-                else if (_hudDirty)
+                else if (_hudDirty || append)
                 {
                     SimScreenDecision? decision = SimScreenAdvice.Describe(mapWitnessOnly: true);
                     object? screen = decision?.Screen;
                     string? key = decision != null ? ObserverKey(decision) : CurrentCombatObserverKey();
                     if (_hudLease!.DisplayMatches(connection, _positionEpoch, screen, key) &&
-                        SimHud.Instance.DrawSpireMindHud(delivery.Packet, player, decision))
+                        (!_hudDirty || SimHud.Instance.DrawSpireMindHud(delivery.Packet, player, decision)))
                     {
+                        if (_preview != null && decision == null)
+                            SimHud.Instance.AppendSpireMindPlan(_preview, player);
+                        if (!_hudDirty)
+                            return;
                         _hudDirty = false;
                         if (delivery.Packet.ReceivedQpc != null && !ReferenceEquals(delivery, _hudMeasuredDraw))
                             _hudAwaitingDraw = delivery;
                         return;
                     }
                     _hudCurrent = null;
+                    _hudDirty = true;
                 }
                 else
                 {
@@ -340,6 +365,57 @@ internal sealed partial class SimHud
         ShrinkAdvicePanelToFit();
         _spireMindPainted = true;
         return true;
+    }
+
+    // A second section only. Never change the highlight, best action or latency.
+    internal void AppendSpireMindPlan(SpireMindTurn plan, Player player)
+    {
+        if (!_spireMindPainted)
+            return;
+        int original = _spireMindLineCount;
+        try
+        {
+            var labels = new List<string>(plan.Steps.Length);
+            foreach (var step in plan.Steps)
+            {
+                if (!TrySpireMindRow(step, player, null, null, out var label, out _, out _))
+                    return;
+                string position = step.HandIndex is int index ? $"#{index + 1}"
+                    : SpireMindText("Slot ", "Слот ") + (step.Slot!.Value + 1);
+                string target = step.EnemyIndex is int enemy ? $" [{enemy + 1}]" : "";
+                labels.Add($"{position} {label}{target}");
+            }
+            var tint = new Color(0.52f, 0.88f, 0.86f);
+            AddSpireMindLine(plan.Boundary == "victory"
+                ? SpireMindText("Victory in simulation only", "Победа в симуляции")
+                : SpireMindText("Simulation · possible line", "Симуляция · вариант хода"), tint, 14);
+            for (int i = 0; i < labels.Count; ++i)
+                AddSpireMindLine($"{i + 1}. {labels[i]}", SpireMindMuted, 14);
+            AddSpireMindLine(SpireMindText("Energy spent", "Энергия потрачена") +
+                $" {plan.EnergySpent}  ·  " + SpireMindText("Potions", "Зелья") + $" {plan.PotionsUsed}", tint, 13);
+            AddSpireMindLine($"HP {plan.Hp}  ·  " + SpireMindText("Block", "Блок") +
+                $" {plan.Block}  ·  " + SpireMindText("Enemy HP", "HP врагов") + $" {plan.EnemyHp}", tint, 13);
+            if (plan.Boundary != "victory")
+                AddSpireMindLine(plan.Boundary switch
+                {
+                    "end_turn" => SpireMindText("End turn · before enemy actions", "Конец хода · до ответа врагов"),
+                    "choice" => SpireMindText("Next choice unknown", "Дальше нужен выбор"),
+                    "unknown" => SpireMindText("Draw or chance ahead", "Дальше добор или случайность"),
+                    "unmapped" => SpireMindText("New observation needed", "Нужен новый кадр"),
+                    _ => SpireMindText("Partial line · search limit", "Часть хода · предел поиска")
+                }, SpireMindMuted, 13);
+            ShrinkAdvicePanelToFit();
+        }
+        catch (Exception ex)
+        {
+            while (_spireMindLineCount > original)
+            {
+                int i = --_spireMindLineCount;
+                if (i < _spireMindLines.Count && GodotObject.IsInstanceValid(_spireMindLines[i]))
+                    _spireMindLines[i].Visible = false;
+            }
+            Logger.Log($"[SpireMind] Preview discarded: {ex.Message}");
+        }
     }
 
     private void AddSpireMindLine(string text, Color color, int size = 16)

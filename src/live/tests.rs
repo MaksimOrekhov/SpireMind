@@ -142,7 +142,7 @@ fn synthetic_projection_is_invariant_to_hidden_order_rng_and_forecasts() {
     assert_eq!(clean, sanitize(&clean, Context::Combat).unwrap().board);
 }
 
-fn native_board() -> Value {
+pub(super) fn native_board() -> Value {
     let mut b = base(Context::Combat);
     b["native_current"] = json!(1);
     b["capabilities"]["spiremind_native_current"] = json!(1);
@@ -1566,6 +1566,7 @@ fn synthetic_transport_writes_only_advice_ack_and_refuses_autopilot() {
         cache: Mutex::new(None),
         blocked_corpus: Mutex::new(None),
         wake: Condvar::new(),
+        plan_wake: None,
         terminal: Terminal { json: true },
         ttl: Duration::from_secs(1),
     };
@@ -1671,6 +1672,7 @@ fn synthetic_cancelled_result_never_enters_reuse_cache() {
         cache: Mutex::new(None),
         blocked_corpus: Mutex::new(None),
         wake: Condvar::new(),
+        plan_wake: None,
         terminal: Terminal { json: true },
         ttl: Duration::from_secs(1),
     };

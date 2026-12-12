@@ -44,10 +44,26 @@ internal sealed record SpireMindSuggestion(
         };
 }
 
+// No free-form markup, gameplay commands, policy scores or probability of victory.
+internal sealed record SpireMindTurn(
+    int Version, SpireMindSuggestion[] Steps, string Boundary, int? EnergySpent,
+    int? EnergyLeft, int? PotionsUsed, int? Hp, int? Block, long? EnemyHp)
+{
+    internal bool Valid() =>
+        Version == 1 && Steps is { Length: >= 1 and <= 8 } &&
+        (Steps.Length >= 2 || Boundary == "victory") &&
+        Boundary is "end_turn" or "victory" or "unknown" or "choice" or "prefix" or "unmapped" or "depth" &&
+        Hp > 0 && Block >= 0 && EnergySpent >= 0 && EnergyLeft >= 0 && EnemyHp >= 0 &&
+        Steps.All(s => s != null && s.IsValid("combat", true) &&
+            (s.DisplayKind == "card" && s.Slot == null && s.PotionId == null ||
+             s.DisplayKind == "potion" && s.HandIndex == null && s.InstanceId == null && s.CardId == null)) &&
+        PotionsUsed == Steps.Count(s => s.DisplayKind == "potion");
+}
+
 internal sealed record SpireMindHudPacket(
     string Action, int Version, string RequestId, long StateId, string Status,
     string? Context, SpireMindSuggestion[]? Suggestions, double? ReceiveToResultMs,
-    double? ForwardMs, string? Reason, long? ReceivedQpc)
+    double? ForwardMs, string? Reason, long? ReceivedQpc, SpireMindTurn? Plan = null)
 {
     internal const int WireVersion = 1;
     private static readonly JsonSerializerOptions Wire = new()
@@ -92,6 +108,11 @@ internal sealed record SpireMindHudPacket(
             if (packet == null || packet.Action != "spiremind_hud" || packet.Version != WireVersion ||
                 packet.StateId <= 0 || packet.RequestId is not { Length: > 1 and <= 21 } id || id[0] != 'a' ||
                 !long.TryParse(id[1..], out long request) || request <= 0 || id != $"a{request}")
+                return null;
+            if (packet.Status == "plan")
+                return packet.Context == "combat" && packet.Suggestions == null &&
+                    packet.ReceivedQpc == null && packet.Plan?.Valid() == true ? packet : null;
+            if (packet.Plan != null)
                 return null;
             if (packet.Status == "clear")
                 return packet.Suggestions == null ? packet : null;
