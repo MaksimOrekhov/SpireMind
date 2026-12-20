@@ -171,6 +171,8 @@ enum Mode {
         #[arg(long)]
         json: bool,
     },
+    /// Analyse one or more local public deck snapshots without loading weights.
+    Strategy { input: PathBuf },
     /// Re-evaluate saved Advisor observations with the original model.
     Replay {
         #[arg(required = true, num_args = 1..=128)]
@@ -193,6 +195,10 @@ fn provenance() -> Value {
 }
 
 fn run(cli: Cli) -> Result<(Value, bool)> {
+    if let Mode::Strategy { input } = &cli.command {
+        model::check_build(cli.game_version.as_deref().unwrap_or(BUILD.as_str()))?;
+        return live::strategy::analyze(input);
+    }
     if let Mode::Sanitize { input, output } = &cli.command {
         return Ok((live::sanitize_file(input, output)?, true));
     }
@@ -377,7 +383,7 @@ fn run(cli: Cli) -> Result<(Value, bool)> {
         Mode::Replay { captures } => {
             live::replay(model::LiveModels::new(net, cli.allchar_weights), &captures)
         }
-        Mode::Sanitize { .. } | Mode::PowerMatrix => unreachable!(),
+        Mode::Strategy { .. } | Mode::Sanitize { .. } | Mode::PowerMatrix => unreachable!(),
     }
 }
 

@@ -16,6 +16,7 @@ mod rewards;
 mod session;
 mod shop;
 mod sim_observation;
+pub(crate) mod strategy;
 #[cfg(test)]
 mod tests;
 mod transport;
@@ -47,6 +48,7 @@ fn supported_ascension(level: u64) -> bool {
 }
 
 struct Job {
+    strategy: bool,
     position: Position,
     received: Instant,
     observation: Observation,
@@ -300,6 +302,7 @@ struct CachedAdvice {
 
 impl Live {
     fn worker(&self, mut models: model::LiveModels, capture: Option<PathBuf>) {
+        let mut strategy = strategy::Cache::default();
         loop {
             let job = {
                 let state = self.latest.lock().unwrap();
@@ -336,6 +339,11 @@ impl Live {
             }
             result["observation_id"] = json!(id);
             result["reused"] = json!(reused);
+            if job.strategy
+                && let Some(view) = strategy.view(&job.observation, &result)
+            {
+                result["strategy"] = view;
+            }
             let plan = if self.plan_wake.is_some()
                 && job.observation.context == crate::contract::Context::Combat
             {
@@ -397,6 +405,7 @@ impl Live {
             {
                 let mut reusable = result.clone();
                 reusable.as_object_mut().unwrap().remove("forward_ms");
+                reusable.as_object_mut().unwrap().remove("strategy");
                 *self.cache.lock().unwrap() = Some(CachedAdvice {
                     session: latest.position.unwrap().session,
                     observation_id: result["observation_id"].as_str().unwrap().to_owned(),
@@ -597,6 +606,8 @@ impl Live {
                             };
                             match obs {
                                 Ok(observation) => self.queue(Job {
+                                    strategy: hud_enabled
+                                        && raw["capabilities"]["spiremind_strategy"] == 1,
                                     position: p,
                                     received: at,
                                     observation,

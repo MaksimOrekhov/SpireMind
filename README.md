@@ -4,6 +4,8 @@ SpireMind — локальный советник для одиночных за
 
 В [офлайн-прототипе SM-05](docs/research/sm05-turn-planning.md) команда `plan-turn` анализирует снимок боя, а `plan-benchmark` сравнивает пары симуляторных забегов. Основной совет Instinct сохраняется. [Информационный план HUD и отдельный эксперимент на двух ходах](docs/research/sm05-preview-and-scenarios.md) подготовлены для ревью. Флаг `--hud-plan` по умолчанию выключен. Для автономного исследования доступна команда `plan-scenarios`.
 
+В [прототипе SM-06](docs/research/sm06-run-strategy.md) команда `spiremind strategy docs/examples/strategy.json` разбирает две демонстрационные колоды без подключения к игре. В новой паре DLL и CLI клавиша **F5** скрывает раздел стратегии, **F4** переключает весь HUD. До ревью установка этой сборки не предусмотрена.
+
 ## Установка и запуск
 
 Нужны Git, Python 3.12 для первоначальной загрузки и `rustup`. На Windows x64 установите Visual Studio 2022 Build Tools с нагрузкой **Desktop development with C++**, MSVC и Windows SDK. На macOS нужны Xcode Command Line Tools (`xcode-select --install`). Rust 1.99.1 задан в `rust-toolchain.toml`. Для сборки зависимости берутся из `Cargo.lock`.

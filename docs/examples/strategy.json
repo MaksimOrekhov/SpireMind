@@ -1,0 +1,32 @@
+[
+  {
+    "act": 2,
+    "nodes": [{"type": "Shop"}, {"type": "RestSite"}],
+    "run_state": {
+      "character": "SILENT",
+      "hp": 18, "max_hp": 70, "gold": 135,
+      "master_deck": [
+        {"id": "SURVIVOR", "upgrade_level": 0},
+        {"id": "ACROBATICS", "upgrade_level": 1},
+        {"id": "BLADE_DANCE", "upgrade_level": 0},
+        {"id": "ACCURACY", "upgrade_level": 0},
+        {"id": "BACKFLIP", "upgrade_level": 0}
+      ],
+      "relics": [{"id": "TINGSHA"}]
+    }
+  },
+  {
+    "act": 3,
+    "run_state": {
+      "character": "DEFECT",
+      "hp": 60, "max_hp": 75, "gold": 50,
+      "master_deck": [
+        {"id": "FUSION", "upgrade_level": 0},
+        {"id": "DEFRAGMENT", "upgrade_level": 1},
+        {"id": "DOUBLE_ENERGY", "upgrade_level": 0},
+        {"id": "DEFEND_DEFECT", "upgrade_level": 0}
+      ],
+      "relics": []
+    }
+  }
+]

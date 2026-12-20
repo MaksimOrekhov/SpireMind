@@ -70,6 +70,11 @@ pub(super) fn result(position: Position, result: &Value) -> Option<Value> {
         _ => return None,
     };
     message["suggestions"] = json!(items);
+    if status != "blocked"
+        && let Some(view) = result.get("strategy")
+    {
+        message["strategy"] = view.clone();
+    }
     Some(message)
 }
 

@@ -60,11 +60,48 @@ internal sealed record SpireMindTurn(
         PotionsUsed == Steps.Count(s => s.DisplayKind == "potion");
 }
 
+internal sealed record SpireMindLine(string Ru, string En)
+{
+    private static bool Plain(string text) => text is { Length: > 0 and <= 80 } &&
+        !text.Any(c => char.IsControl(c) || c is '[' or ']' or '\u2028' or '\u2029');
+    internal bool Valid() => Plain(Ru) && Plain(En);
+}
+
+internal sealed record SpireMindStrategy(int Version, SpireMindLine Facts,
+    SpireMindLine? Strength, SpireMindLine? Impact, SpireMindLine[] Tips)
+{
+    // Unknown fields, including commands hidden inside a malformed value,
+    // invalidate the packet. Only errors in known display data are optional.
+    internal static bool DisplayFieldsOnly(JsonElement value, bool root = true)
+    {
+        if (value.ValueKind == JsonValueKind.Array)
+            return value.EnumerateArray().All(item => DisplayFieldsOnly(item, false));
+        if (value.ValueKind != JsonValueKind.Object)
+            return true;
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var field in value.EnumerateObject())
+        {
+            bool known = root
+                ? field.Name is "version" or "facts" or "strength" or "impact" or "tips"
+                : field.Name is "ru" or "en";
+            if (!known || !seen.Add(field.Name) || !DisplayFieldsOnly(field.Value, false))
+                return false;
+        }
+        return true;
+    }
+
+    internal bool Valid() => Version == 1 && Facts?.Valid() == true &&
+        Strength?.Valid() != false && Impact?.Valid() != false &&
+        Tips is { Length: <= 3 } && Tips.All(t => t?.Valid() == true);
+}
+
 internal sealed record SpireMindHudPacket(
     string Action, int Version, string RequestId, long StateId, string Status,
     string? Context, SpireMindSuggestion[]? Suggestions, double? ReceiveToResultMs,
-    double? ForwardMs, string? Reason, long? ReceivedQpc, SpireMindTurn? Plan = null)
+    double? ForwardMs, string? Reason, long? ReceivedQpc, SpireMindTurn? Plan = null,
+    [property: JsonPropertyName("strategy")] JsonElement? StrategyPayload = null)
 {
+    internal SpireMindStrategy? Strategy { get; private init; }
     internal const int WireVersion = 1;
     private static readonly JsonSerializerOptions Wire = new()
     {
@@ -104,11 +141,30 @@ internal sealed record SpireMindHudPacket(
     {
         try
         {
+            if (json.ValueKind != JsonValueKind.Object ||
+                json.EnumerateObject().Count(p => p.NameEquals("strategy")) > 1)
+                return null;
             var packet = json.Deserialize<SpireMindHudPacket>(Wire);
             if (packet == null || packet.Action != "spiremind_hud" || packet.Version != WireVersion ||
                 packet.StateId <= 0 || packet.RequestId is not { Length: > 1 and <= 21 } id || id[0] != 'a' ||
                 !long.TryParse(id[1..], out long request) || request <= 0 || id != $"a{request}")
                 return null;
+            if (packet.StrategyPayload is { } payload)
+            {
+                if (packet.Status is not ("ok" or "forced") || !SpireMindStrategy.DisplayFieldsOnly(payload))
+                    return null;
+                SpireMindStrategy? view = null;
+                try
+                {
+                    if (payload.Deserialize<SpireMindStrategy>(Wire) is { } decoded && decoded.Valid())
+                        view = decoded;
+                }
+                catch (JsonException)
+                {
+                    // Keep the original highlight and continue validating the base packet.
+                }
+                packet = packet with { StrategyPayload = null, Strategy = view };
+            }
             if (packet.Status == "plan")
                 return packet.Context == "combat" && packet.Suggestions == null &&
                     packet.ReceivedQpc == null && packet.Plan?.Valid() == true ? packet : null;
