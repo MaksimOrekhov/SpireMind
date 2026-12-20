@@ -49,6 +49,12 @@ const string input = """
                  "intents":[{"intent_type":"Attack","damage":5,"forecast":"hidden"}]}]}
     """;
 var frameA = SpireMindCurrent.Combat(JsonSerializer.Deserialize<Dictionary<string, object>>(input)!);
+var withCaps = JsonSerializer.Deserialize<Dictionary<string, object>>(input)!;
+withCaps["capabilities"] = new { spiremind_plan = 1, future_data = 1 };
+var projected = SpireMindCurrent.Combat(withCaps);
+Check(projected["capabilities"]?["spiremind_plan"]?.GetValue<int>() == 1 &&
+      projected["capabilities"]?["future_data"] == null &&
+      SpireMindCurrent.Key(frameA) == SpireMindCurrent.Key(projected), "combat plan negotiation survives projection");
 var frameB = SpireMindCurrent.Combat(JsonSerializer.Deserialize<Dictionary<string, object>>(
     input.Replace("hidden", "changed").Replace("a42", "a43").Replace(":42", ":43")
         .Replace("""{"id":"BASH","uid":17,"stable_idx":1},{"id":"ANGER","uid":28,"stable_idx":2}""",
