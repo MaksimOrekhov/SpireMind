@@ -306,10 +306,7 @@ pub(super) fn relic(value: &Value) -> Result<Value> {
     let id = string(&r, "id")?;
     primitive_fields(&r, &["name", "status"], short_text)?;
     primitive_fields(&r, &["is_wax", "is_melted"], Value::is_boolean)?;
-    if matches!(
-        id.trim_start_matches("RELIC."),
-        "POCKETWATCH" | "GOLDEN_COMPASS"
-    ) {
+    if id.trim_start_matches("RELIC.") == "POCKETWATCH" {
         return Err(Failure::new(
             "unsupported_mechanic",
             "Relic needs additional observation or mapping",
@@ -317,7 +314,11 @@ pub(super) fn relic(value: &Value) -> Result<Value> {
     }
     // The pinned producer overloads counter with these private spent bits
     // even when ShowCounter is false. Keep them out of run features and diagnostics.
-    if relics::id(&r).is_some_and(relics::has_private_latch) {
+    // The pinned graft derives Golden Compass's active act from the
+    // supplied map. A stale producer counter must never override that map.
+    if relics::id(&r)
+        .is_some_and(|id| relics::has_private_latch(id) || id == sts2_core::RelicId::GoldenCompass)
+    {
         r.as_object_mut()
             .expect("validated relic")
             .remove("counter");
