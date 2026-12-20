@@ -371,6 +371,35 @@ fn matches_telegraph(actual: &[Value], rebuilt: &[Value], native: bool) -> bool 
         })
 }
 
+// The game displays the theft as a second icon. The pinned simulator
+// implements it in THIEVERY_MOVE's effect, outside the attack intent.
+// Check both representations without changing the observation or model input.
+fn matches_hopper_theft(
+    enemy: &Value,
+    creature: &sts2_core::Creature,
+    actual: &[Value],
+    rebuilt: &[Value],
+) -> bool {
+    let ([attack, theft], [hit]) = (actual, rebuilt) else {
+        return false;
+    };
+    creature.species == Some(sts2_core::MonsterKind::ThievingHopper)
+        && enemy["current_move"] == "THIEVERY_MOVE"
+        && creature
+            .ai
+            .as_ref()
+            .and_then(|ai| ai.current_move_opt())
+            .is_some_and(|m| m.id == "THIEVERY_MOVE")
+        && attack["intent_type"] == "Attack"
+        && attack["hits"] == 1
+        && matches_telegraph(&actual[..1], std::slice::from_ref(hit), true)
+        && theft["kind"] == "CardDebuffIntent"
+        && theft["intent_type"] == "CardDebuff"
+        && ["damage", "hits", "total_damage"]
+            .iter()
+            .all(|key| theft.get(key).is_none())
+}
+
 pub(super) fn check_telegraphs(b: &Value, rm: &mut RunManager, repair: bool) -> Result<()> {
     let ascension = rm.ascension_level;
     let native = b.get("native_current").is_some();
@@ -401,7 +430,13 @@ pub(super) fn check_telegraphs(b: &Value, rm: &mut RunManager, repair: bool) -> 
         let rebuilt = row
             .as_array()
             .ok_or_else(|| rebuild("Missing enemy telegraph"))?;
-        if matches_telegraph(actual, rebuilt, native) {
+        if matches_telegraph(actual, rebuilt, native)
+            || (native
+                && actual.len() == 2
+                && rebuilt.len() == 1
+                && creature_by_id(&cs.creatures, cs.enemy_uids[i].0)
+                    .is_some_and(|creature| matches_hopper_theft(e, creature, actual, rebuilt)))
+        {
             continue;
         }
         let missing = || rebuild("A visible intent or its shown damage could not be reconstructed");

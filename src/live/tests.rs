@@ -142,7 +142,7 @@ fn synthetic_projection_is_invariant_to_hidden_order_rng_and_forecasts() {
     assert_eq!(clean, sanitize(&clean, Context::Combat).unwrap().board);
 }
 
-fn native_board() -> Value {
+pub(super) fn native_board() -> Value {
     let mut b = base(Context::Combat);
     b["native_current"] = json!(1);
     b["capabilities"]["spiremind_native_current"] = json!(1);
@@ -677,11 +677,11 @@ fn native_current_model_smoke_actions_tokens_and_logits_ignore_each_future_sourc
     );
 }
 
-fn hopper_run() -> sts2_core::run_manager::RunManager {
+fn hopper_run(ascension: u8) -> sts2_core::run_manager::RunManager {
     use sts2_content::{monster_dispatch::MonsterSpawnArgs, run_bridge::enter_combat_from_roster};
     use sts2_core::{CharacterId, MonsterKind, map::MapPointType, runstate::RoomType};
     use sts2_e2e::env::new_run_for;
-    let mut run = new_run_for(754_255_493, CharacterId::Silent, 2);
+    let mut run = new_run_for(754_255_493, CharacterId::Silent, ascension);
     run.debug_park_at_act_entrance(2, 16).unwrap();
     let map = run.run_state.current_act_map.as_ref().unwrap();
     let coord = map
@@ -710,6 +710,80 @@ fn hopper_frame(run: &sts2_core::run_manager::RunManager) -> Value {
     super::advisor_experiment::allchar_frame(run, run.combat.as_ref().unwrap()).unwrap()
 }
 
+// Exercise the C# producer's spelling and extra icon, which a simulator
+// round trip alone cannot test. Keep the unmodified simulator as reference.
+fn hopper_game_frame(run: &sts2_core::run_manager::RunManager) -> Value {
+    let mut frame = hopper_frame(run);
+    let enemy = &mut frame["enemies"][0];
+    if enemy["current_move"] == "THIEVERY_MOVE" {
+        assert_eq!(enemy["intents"][0]["damage"], 17);
+        enemy["intents"] = json!([
+            {"kind":"SingleAttackIntent","intent_type":"Attack","damage":17,"hits":1,"total_damage":17},
+            {"kind":"CardDebuffIntent","intent_type":"CardDebuff"}
+        ]);
+    }
+    for power in enemy["powers"].as_array_mut().unwrap() {
+        if power["id"] == "SWIPE" {
+            power["id"] = json!("SWIPE_POWER");
+            power["name"] = json!("Кража");
+        }
+    }
+    frame
+}
+
+#[test]
+fn native_current_hopper_checks_both_game_icons_and_swipe_witnesses() {
+    let _scope = sts2_e2e::build::Scope::enter(model::BUILD);
+    let mut run = hopper_run(3);
+    let frame = hopper_game_frame(&run);
+    let obs = native_current::sanitize(&frame).unwrap();
+    let mut imported = engine::reconstruct(&obs).unwrap();
+    engine::checked_actions(&obs, &imported).unwrap();
+    assert_eq!(
+        obs.board["enemies"][0]["intents"].as_array().unwrap().len(),
+        2
+    );
+    for (path, value) in [
+        ("/intents/0/damage", json!(16)),
+        ("/intents/0/hits", json!(2)),
+        ("/intents/1/kind", json!("DebuffIntent")),
+        ("/intents/1/intent_type", json!("Debuff")),
+        ("/current_move", json!("NAB_MOVE")),
+    ] {
+        let mut wrong = obs.board.clone();
+        *wrong["enemies"][0].pointer_mut(path).unwrap() = value;
+        assert!(
+            engine::check_telegraphs(&wrong, &mut imported, false).is_err(),
+            "{path}"
+        );
+    }
+    let_hopper_steal(&mut run);
+    let after = hopper_game_frame(&run);
+    let powers = after["enemies"][0]["powers"].as_array().unwrap();
+    let swipe = powers
+        .iter()
+        .position(|p| p["id"] == "SWIPE_POWER")
+        .unwrap();
+    let observed = native_current::sanitize(&after).unwrap();
+    let restored = engine::reconstruct(&observed).unwrap();
+    assert_eq!(restored.combat.as_ref().unwrap().swipe_stolen.len(), 1);
+    engine::checked_actions(&observed, &restored).unwrap();
+    for (field, value) in [("id", json!("OTHER_POWER")), ("amount", json!(2))] {
+        let mut wrong = after.clone();
+        wrong["enemies"][0]["powers"][swipe][field] = value;
+        assert_eq!(
+            native_current::sanitize(&wrong).err().unwrap().code,
+            "native_current_card_provenance"
+        );
+    }
+    let mut missing = after;
+    missing["enemies"][0]["stolen_cards"][0]["deck_version"] = Value::Null;
+    assert_eq!(
+        native_current::sanitize(&missing).err().unwrap().code,
+        "native_current_card_provenance"
+    );
+}
+
 fn let_hopper_steal(run: &mut sts2_core::run_manager::RunManager) {
     use sts2_core::{CardUid, card_effects::upgrade_card_uid, combat_loop::end_turn_dispatch};
     let fight = run.combat.as_mut().unwrap();
@@ -729,7 +803,7 @@ fn let_hopper_steal(run: &mut sts2_core::run_manager::RunManager) {
 fn native_current_hopper_requires_witness_and_restores_exact_deck_link() {
     use sts2_wire::emit::run_manager as deck;
     let _scope = sts2_e2e::build::Scope::enter(model::BUILD);
-    let mut run = hopper_run();
+    let mut run = hopper_run(2);
     let before = hopper_frame(&run);
     assert_eq!(before["enemies"][0]["stolen_cards"], json!([]));
     let shown = native_current::sanitize(&before).unwrap();
@@ -783,20 +857,25 @@ fn native_current_hopper_requires_witness_and_restores_exact_deck_link() {
 #[test]
 #[ignore = "requires official Instinct AllChar weights"]
 fn native_current_hopper_model_smoke_matches_simulator_policy() {
+    check_hopper_policy(2, hopper_frame);
+    check_hopper_policy(3, hopper_game_frame);
+}
+
+fn check_hopper_policy(ascension: u8, project: fn(&sts2_core::run_manager::RunManager) -> Value) {
     use super::advisor_experiment::{
         board_actions, candidate_policy, candidate_run, policy_difference,
     };
     let _scope = sts2_e2e::build::Scope::enter(model::BUILD);
     let pin = model::Checkpoint::AllChar;
     let net = model::load_checkpoint(pin, &pin.default_weights()).unwrap();
-    let mut run = hopper_run();
+    let mut run = hopper_run(ascension);
     for phase in 0..5 {
         if phase == 1 {
             let_hopper_steal(&mut run);
         } else if phase > 1 {
             let _ = sts2_core::combat_loop::end_turn_dispatch(run.combat.as_mut().unwrap());
         }
-        let frame = hopper_frame(&run);
+        let frame = project(&run);
         let obs = native_current::sanitize(&frame).unwrap();
         let imported = engine::reconstruct(&obs).unwrap();
         let (_, rows) = engine::checked_actions(&obs, &imported).unwrap();
@@ -822,7 +901,7 @@ fn native_current_hopper_model_smoke_matches_simulator_policy() {
         let actual_policy = candidate_policy(&net, imported, &expected).unwrap();
         assert!(
             actual_policy == expected_policy,
-            "Hopper phase {phase}: {:?}",
+            "Hopper A{ascension} phase {phase}: {:?}",
             policy_difference(&expected_policy, &actual_policy)
         );
     }
@@ -1566,6 +1645,7 @@ fn synthetic_transport_writes_only_advice_ack_and_refuses_autopilot() {
         cache: Mutex::new(None),
         blocked_corpus: Mutex::new(None),
         wake: Condvar::new(),
+        plan_wake: None,
         terminal: Terminal { json: true },
         ttl: Duration::from_secs(1),
     };
@@ -1671,6 +1751,7 @@ fn synthetic_cancelled_result_never_enters_reuse_cache() {
         cache: Mutex::new(None),
         blocked_corpus: Mutex::new(None),
         wake: Condvar::new(),
+        plan_wake: None,
         terminal: Terminal { json: true },
         ttl: Duration::from_secs(1),
     };

@@ -468,7 +468,11 @@ fn stolen_cards(enemy: &Value) -> Result<&[Value]> {
     }
     let cards = list(enemy, "stolen_cards", 1).map_err(|_| invalid_swipe())?;
     let powers = list(enemy, "powers", 64)?;
-    let mut swipes = powers.iter().filter(|p| norm_id(&p["id"]) == "SWIPE");
+    // The game exports SWIPE_POWER, whereas the simulator emits SWIPE.
+    // Resolve the same registered effect before counting its card witnesses.
+    let mut swipes = powers.iter().filter(|p| {
+        p["id"].as_str().and_then(super::powers::registry_id) == Some(sts2_core::PowerKind::Swipe)
+    });
     if swipes.clone().count() != cards.len() || !swipes.all(|p| p["amount"] == 1) {
         return Err(invalid_swipe());
     }

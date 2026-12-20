@@ -249,6 +249,59 @@ fn project_swipes(frame: &mut Value, rm: &RunManager, cs: &CombatState) -> Resul
     Ok(())
 }
 
+// summon_pet stores the Legion in the creature arena, not in Osty's slot.
+// Supply the same two independent witnesses as the SM-02 observer.
+fn project_legion(frame: &mut Value, cs: &CombatState) -> Result<()> {
+    use sts2_core::{MonsterKind, RelicKind};
+    let invalid = || failure("native_current_pet", "Incomplete simulator Legion state");
+    let mut pets = cs
+        .creatures
+        .iter()
+        .filter(|c| c.species == Some(MonsterKind::PaelsLegion));
+    let mut relics = cs
+        .relics
+        .iter()
+        .filter(|r| r.kind == RelicKind::PaelsLegion);
+    let (pet, relic) = match (pets.next(), relics.next()) {
+        (None, None) => return Ok(()),
+        (Some(p), Some(r)) if pets.next().is_none() && relics.next().is_none() => (p, r),
+        _ => return Err(invalid()),
+    };
+    if relic.is_melted
+        || relic.counter < 0
+        || !pet.powers.is_empty()
+        || pet.intent.is_some()
+        || pet.ai.is_some()
+        || pet.intent_history != Default::default()
+        || cs.enemy_uids.iter().any(|u| u.0 == pet.id)
+    {
+        return Err(invalid());
+    }
+    let row = frame["run_state"]["relics"]
+        .as_array_mut()
+        .and_then(|rows| {
+            rows.iter_mut()
+                .find(|r| super::relics::id(r) == Some(sts2_core::RelicId::PaelsLegion))
+        })
+        .ok_or_else(invalid)?;
+    row["status"] = json!(if relic.counter == 0 {
+        "active"
+    } else {
+        "normal"
+    });
+    row["counter"] = json!((relic.counter > 0).then_some(relic.counter));
+    let id = MonsterKind::PaelsLegion.python_name();
+    frame["pets"]
+        .as_array_mut()
+        .ok_or_else(invalid)?
+        .push(json!({
+            "id":id,"name":id,"combat_id":pet.id.get(),"hp":pet.current_hp,
+            "max_hp":pet.max_hp,"block":pet.block,"is_alive":pet.current_hp>0,
+            "is_hittable":pet.current_hp>0,"powers":[],"intents":[],"move_history":[]
+        }));
+    Ok(())
+}
+
 pub(super) fn allchar_frame(rm: &RunManager, cs: &CombatState) -> Result<Value> {
     use sts2_core::CharacterId;
     let actions = emit::legal_actions(cs);
@@ -322,6 +375,7 @@ pub(super) fn allchar_frame(rm: &RunManager, cs: &CombatState) -> Result<Value> 
                 "is_alive":osty["alive"],"is_hittable":osty["alive"],"powers":[],"intents":[]}]);
         }
     }
+    project_legion(&mut frame, cs)?;
     for (name, uids) in [
         ("hand", cs.player.hand.as_slice()),
         ("draw_pile", cs.player.draw.as_slice()),

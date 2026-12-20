@@ -48,6 +48,32 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Mode {
+    /// Explore a private native-current capture, offline only.
+    PlanTurn {
+        capture: PathBuf,
+        #[arg(long, default_value_t = 250, value_parser = clap::value_parser!(u64).range(1..=5000))]
+        budget_ms: u64,
+        #[arg(long, value_enum, default_value = "iteration1")]
+        profile: live::planning::Profile,
+    },
+    /// Fixed small offline study with matched synthetic worlds. No live input.
+    PlanScenarios,
+    /// Paired simulator runs. No connection to the installed observer.
+    PlanBenchmark {
+        #[arg(long, value_enum, default_value = "iteration1")]
+        profile: live::planning::Profile,
+        /// Record common-root decisions on the greedy trajectory (development only).
+        #[arg(long)]
+        diagnose: bool,
+        #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u8).range(1..=50))]
+        pairs: u8,
+        #[arg(long, default_value_t = 510000, value_parser = clap::value_parser!(i64).range(1..=2000000000))]
+        first_seed: i64,
+        #[arg(long, default_value = "ironclad")]
+        character: String,
+        #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u8).range(0..=10))]
+        ascension: u8,
+    },
     /// Rank actions at the first matching simulator decision with a policy choice.
     Recommend {
         #[arg(value_enum)]
@@ -125,6 +151,9 @@ enum Mode {
         /// Use the separately staged native-current combat observer.
         #[arg(long)]
         native_current: bool,
+        /// Separate, read-only simulation panel. Requires a plan-capable observer.
+        #[arg(long, requires = "native_current")]
+        hud_plan: bool,
         #[arg(long, default_value_t = 9002, value_parser = clap::value_parser!(u16).range(1..))]
         port: u16,
         #[arg(long, default_value_t = 1500, value_parser = clap::value_parser!(u64).range(1000..=5000))]
@@ -185,6 +214,8 @@ fn run(cli: Cli) -> Result<(Value, bool)> {
     if matches!(
         cli.command,
         Mode::Recommend { .. }
+            | Mode::PlanTurn { .. }
+            | Mode::PlanBenchmark { .. }
             | Mode::Benchmark { .. }
             | Mode::Compatibility { .. }
             | Mode::HeldOut { .. }
@@ -196,6 +227,41 @@ fn run(cli: Cli) -> Result<(Value, bool)> {
     let path = cli.weights.unwrap_or_else(model::default_weights);
     let net = model::load(&path)?;
     match cli.command {
+        Mode::PlanTurn {
+            capture,
+            budget_ms,
+            profile,
+        } => {
+            let mut models = model::LiveModels::new(net, cli.allchar_weights);
+            Ok((
+                live::planning::capture(&mut models, &capture, budget_ms, profile)?,
+                true,
+            ))
+        }
+        Mode::PlanScenarios => {
+            live::planning::study(&mut model::LiveModels::new(net, cli.allchar_weights))
+        }
+        Mode::PlanBenchmark {
+            profile,
+            diagnose,
+            pairs,
+            first_seed,
+            character,
+            ascension,
+        } => {
+            let mut models = model::LiveModels::new(net, cli.allchar_weights);
+            let hero = sts2_e2e::env::parse_character_for(&character, BUILD)
+                .map_err(|e| Failure::new("unsupported_run", e))?;
+            live::planning::benchmark(
+                &mut models,
+                hero,
+                ascension,
+                first_seed,
+                pairs,
+                profile,
+                diagnose,
+            )
+        }
         Mode::Architecture { panel, first_seed } => Ok((
             live::compatibility::architecture(&net, &path, panel, first_seed)?,
             true,
@@ -275,6 +341,7 @@ fn run(cli: Cli) -> Result<(Value, bool)> {
         )),
         Mode::Live {
             native_current,
+            hud_plan,
             port,
             ttl_ms,
             release_info,
@@ -302,6 +369,7 @@ fn run(cli: Cli) -> Result<(Value, bool)> {
                 live::LiveProducer {
                     build: &installed,
                     native_current,
+                    hud_plan,
                 },
             )?;
             Ok((json!({"status":"stopped"}), true))

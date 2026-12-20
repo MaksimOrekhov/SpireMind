@@ -25,6 +25,7 @@ jobs:
         with:
           python-version: '3.12'
       - run: rustup toolchain install 1.99.1 --profile minimal --component rustfmt --component clippy
+      - run: python scripts/test_turn_panel.py
       - run: python scripts/setup.py --source-only
       - run: python scripts/setup.py --check-source
       - run: python scripts/prepare_observer.py

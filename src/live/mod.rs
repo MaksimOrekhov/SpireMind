@@ -8,6 +8,7 @@ mod event;
 mod hud;
 mod native_current;
 mod observation;
+pub(crate) mod planning;
 mod powers;
 mod relics;
 mod rest;
@@ -61,6 +62,7 @@ struct Latest {
     completed: Option<(Instant, Value)>,
     hud_enabled: bool,
     hud_result: Option<Value>,
+    turn: Option<planning::TurnSlot>,
     observation_blocked: bool,
     hud_receive_tick: Option<i64>,
 }
@@ -285,6 +287,7 @@ struct Live {
     cache: Mutex<Option<CachedAdvice>>,
     blocked_corpus: Mutex<Option<diagnostics::Corpus>>,
     wake: Condvar,
+    plan_wake: Option<Condvar>,
     terminal: Terminal,
     ttl: Duration,
 }
@@ -333,6 +336,13 @@ impl Live {
             }
             result["observation_id"] = json!(id);
             result["reused"] = json!(reused);
+            let plan = if self.plan_wake.is_some()
+                && job.observation.context == crate::contract::Context::Combat
+            {
+                planning::preview_input(&result)
+            } else {
+                None
+            };
             {
                 let mut guard = self.latest.lock().unwrap();
                 let now = Instant::now();
@@ -345,6 +355,15 @@ impl Live {
                 && persist(dir, &job).is_err()
             {
                 eprintln!("SpireMind: could not save sanitized observation");
+            }
+            if let Some(input) = plan {
+                let mut l = self.latest.lock().unwrap();
+                if l.valid(job.position, Instant::now(), self.ttl)
+                    && let Some(slot) = l.turn.as_mut()
+                {
+                    slot.enqueue(job, input);
+                    self.plan_wake.as_ref().unwrap().notify_one();
+                }
             }
         }
     }
@@ -475,6 +494,20 @@ impl Live {
                             json!(latest.received.unwrap().elapsed().as_secs_f64() * 1000.0);
                     }
                     write_line(socket, &frame)?;
+                    if let Some(slot) = latest.turn.as_mut() {
+                        slot.sent = true;
+                        self.plan_wake.as_ref().unwrap().notify_one();
+                    }
+                } else if latest.confirmed
+                    && latest.position.is_some_and(|p| {
+                        p.session == id && latest.valid(p, Instant::now(), self.ttl)
+                    })
+                    && let Some(frame) = latest
+                        .turn
+                        .as_mut()
+                        .and_then(planning::TurnSlot::take_frame)
+                {
+                    write_line(socket, &frame)?;
                 }
             }
             match frames.read(socket).map_err(|_| link_error())? {
@@ -547,6 +580,13 @@ impl Live {
                                 hud_enabled && raw["capabilities"]["spiremind_hud_metrics"] == 1
                             });
                             self.begin(p, at, hud_enabled, hud_receive_tick);
+                            if hud_enabled
+                                && self.plan_wake.is_some()
+                                && raw["capabilities"]["spiremind_plan"] == 1
+                            {
+                                self.latest.lock().unwrap().turn =
+                                    Some(planning::TurnSlot::default());
+                            }
                             // A screen request remains in flight without this reply.
                             // The Ack has no best, options, gameplay fields or score.
                             write_line(socket, &Ack::for_position(p, hud_enabled))?;
@@ -617,6 +657,7 @@ fn link_error() -> Failure {
 pub struct LiveProducer<'a> {
     pub build: &'a str,
     pub native_current: bool,
+    pub hud_plan: bool,
 }
 
 pub fn run(
@@ -648,11 +689,19 @@ pub fn run(
                 })?,
         ),
         wake: Condvar::new(),
+        plan_wake: producer.hud_plan.then(Condvar::new),
         terminal: Terminal {
             json: json_output || !io::stdout().is_terminal(),
         },
         ttl: Duration::from_millis(ttl_ms),
     });
+    if producer.hud_plan {
+        let planner = Arc::clone(&live);
+        thread::Builder::new()
+            .name("turn-preview".into())
+            .spawn(move || planning::display_worker(&planner))
+            .map_err(|_| Failure::new("worker", "Cannot start preview worker"))?;
+    }
     let worker = Arc::clone(&live);
     thread::Builder::new()
         .name("instinct-live".into())

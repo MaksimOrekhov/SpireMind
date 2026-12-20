@@ -1207,6 +1207,7 @@ dependencies = [
  "sts2-content",
  "sts2-core",
  "sts2-e2e",
+ "sts2-mcts",
  "sts2-wire",
 ]
 
