@@ -75,6 +75,110 @@ fn observed(source: CardId, upgraded: bool, kind: &str) -> (Value, RunManager) {
     observed_play(&mut original, kind, false, false, 1)
 }
 
+// Reproduce a live Armaments prompt after Juggernaut fired, using only
+// simulator-generated observations. The oracle's target stream stays private.
+fn reactive_upgrade(seed: i32, enemy_block: i32) -> (Value, RunManager) {
+    let mut board = native_board();
+    board["player"]["powers"] = json!([{
+        "id":"JUGGERNAUT", "amount":5, "name":"Juggernaut", "observer_visible":true
+    }]);
+    let mut third = board["enemies"][0].clone();
+    third["combat_id"] = json!(94);
+    board["enemies"].as_array_mut().unwrap().push(third);
+    for row in board["enemies"].as_array_mut().unwrap() {
+        row["block"] = json!(enemy_block);
+    }
+    for card in board["hand"].as_array_mut().unwrap() {
+        card["valid_target_indices"] = json!([0, 1, 2]);
+    }
+    let obs = native_current::sanitize(&board).unwrap();
+    let (mut original, _) = before_play_from(
+        engine::reconstruct(&obs).unwrap(),
+        CardId::Armaments,
+        false,
+        false,
+    );
+    let fight = original.combat.as_mut().unwrap();
+    assert_eq!(
+        fight.player_power_amount(sts2_core::PowerKind::Juggernaut),
+        5
+    );
+    fight.run_rng.combat_targets = sts2_core::dotnet_rng::Rng::new(seed);
+    observed_play(&mut original, "upgrade", false, false, 2)
+}
+
+#[test]
+fn combat_choice_armaments_replays_only_the_observed_juggernaut_hit() {
+    let _scope = Scope::enter(model::BUILD);
+    let mut targets = std::collections::BTreeSet::new();
+    for seed in 0..24 {
+        let (raw, oracle) = reactive_upgrade(seed, 0);
+        let hit = raw["current"]["enemies"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|e| e["hp"] == 11)
+            .unwrap();
+        if !targets.insert(hit) {
+            continue;
+        }
+        let obs = combat_choice::sanitize(&raw).unwrap();
+        let (run, actions, mapped) = combat_choice::prepare(&obs).unwrap();
+        let state = run.combat.unwrap();
+        let uid = state.enemy_uids[hit];
+        assert_eq!(
+            sts2_core::creature_by_id(&state.creatures, uid.0)
+                .unwrap()
+                .current_hp,
+            11
+        );
+        assert_eq!(
+            json!(actions),
+            sts2_wire::emit::legal_actions(oracle.combat.as_ref().unwrap())
+        );
+        assert_eq!(mapped.len(), 3);
+        assert_eq!(
+            mapped[0]["action"]["instance_id"],
+            raw["cards"][2]["instance_id"]
+        );
+        if targets.len() == 3 {
+            break;
+        }
+    }
+    assert_eq!(targets.len(), 3);
+}
+
+#[test]
+fn combat_choice_armaments_rejects_ambiguous_or_unverified_damage() {
+    let _scope = Scope::enter(model::BUILD);
+    let (raw, _) = reactive_upgrade(0, 8);
+    let check =
+        |frame: &Value| combat_choice::sanitize(frame).and_then(|obs| combat_choice::prepare(&obs));
+    assert!(check(&raw).is_ok(), "block alone can witness the hit");
+    let hit = raw["current"]["enemies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|e| e["block"] == 3)
+        .unwrap();
+    let other = (hit + 1) % 3;
+    for (field, invalid) in [
+        ("/choice_version".to_owned(), json!(1)),
+        ("/current/stable_features".to_owned(), json!(false)),
+        ("/current/block".to_owned(), json!(0)),
+        (format!("/current/enemies/{hit}/block"), json!(8)),
+        (format!("/current/enemies/{hit}/block"), json!(4)),
+        (format!("/current/enemies/{hit}/hp"), json!(0)),
+        (format!("/current/enemies/{other}/hp"), json!(15)),
+        (format!("/current/enemies/{other}/combat_id"), json!(9999)),
+        ("/cards/0/instance_id".to_owned(), json!(9999)),
+    ] {
+        let mut drift = raw.clone();
+        *drift.pointer_mut(&field).unwrap() = invalid;
+        assert!(check(&drift).is_err(), "accepted {field}");
+    }
+}
+
 fn observed_play(
     original: &mut RunManager,
     kind: &str,
@@ -488,13 +592,20 @@ fn combat_choice_model_smoke_uses_actual_pending_armaments_and_distinct_card_ins
 fn combat_choice_model_smoke_wire_matches_native_pending_choices() {
     let _scope = Scope::enter(model::BUILD);
     let net = model::load(&model::default_weights()).unwrap();
-    for (card, upgraded, kind) in [
+    let ordinary = [
         (CardId::Armaments, false, "upgrade"),
         (CardId::BurningPact, false, "exhaust"),
         (CardId::BurningPact, true, "exhaust"),
         (CardId::TrueGrit, true, "exhaust"),
-    ] {
-        let (raw, mut oracle) = observed(card, upgraded, kind);
+    ]
+    .into_iter()
+    .map(|(card, upgraded, kind)| observed(card, upgraded, kind));
+    for (raw, mut oracle) in ordinary.chain([
+        reactive_upgrade(0, 8),
+        reactive_upgrade(1, 0),
+        reactive_upgrade(2, 2),
+    ]) {
+        let card = &raw["source"]["id"];
         let obs = combat_choice::sanitize(&raw).unwrap();
         let result = combat_choice::advise(&net, &obs).unwrap();
         let (mut candidate, _, _) = combat_choice::prepare(&obs).unwrap();

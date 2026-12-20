@@ -7,7 +7,8 @@ use std::{
 use serde_json::{Value, json};
 use sts2_advisor::board_targets::BoardTargets;
 use sts2_core::{
-    ChoiceKind, card_by_uid, creature_by_id,
+    ChoiceKind, CombatState, PowerKind, card_by_uid, creature_by_id,
+    dotnet_rng::Rng,
     run_manager::{RunAction, RunManager},
 };
 use sts2_e2e::{
@@ -216,6 +217,55 @@ pub(super) fn sanitize(raw: &Value) -> Result<Observation> {
     })
 }
 
+// Armaments grants block *before* opening UpgradeInHand. Juggernaut may
+// already have hit one enemy. Only v2 witnesses unchanged feature state.
+// Require a unique, surviving target in a stable, fully hittable roster.
+fn observed_block_hit(b: &Value, fight: &CombatState) -> Option<(Rng, Rng)> {
+    if b["choice_version"] != 2
+        || b["current"]["stable_features"] != true
+        || b["source"]["id"] != "ARMAMENTS"
+        || fight.player_power_amount(PowerKind::Juggernaut) <= 0
+        || b["current"]["block"].as_u64()? <= b["before"]["player"]["block"].as_u64()?
+    {
+        return None;
+    }
+    let before = b["before"]["enemies"].as_array()?;
+    let after = b["current"]["enemies"].as_array()?;
+    if before.len() != after.len() || before.len() != fight.enemy_uids.len() {
+        return None;
+    }
+    let mut hit = None;
+    for (i, (old, new)) in before.iter().zip(after).enumerate() {
+        if old["combat_id"] != new["combat_id"]
+            || old["is_alive"] != true
+            || old["is_hittable"] != true
+            || new["hp"] == 0
+        {
+            return None;
+        }
+        if old["hp"] != new["hp"] || old["block"] != new["block"] {
+            if hit.is_some()
+                || new["hp"].as_u64()? > old["hp"].as_u64()?
+                || new["block"].as_u64()? > old["block"].as_u64()?
+            {
+                return None;
+            }
+            hit = Some(i);
+        }
+    }
+    // Use a local synthetic stream to replay only the witnessed target.
+    // Upstream still computes damage, hooks and the entire pending choice.
+    let index = hit? as i32;
+    let mut stream = Rng::new(0);
+    for _ in 0..256 {
+        let start = stream.clone();
+        if stream.next_int_exclusive(0, before.len() as i32) == index {
+            return Some((start, stream));
+        }
+    }
+    None
+}
+
 pub(super) fn prepare(obs: &Observation) -> Result<(RunManager, Vec<Value>, Vec<Value>)> {
     let _scope = Scope::enter(model::BUILD);
     let b = &obs.board;
@@ -227,7 +277,7 @@ pub(super) fn prepare(obs: &Observation) -> Result<(RunManager, Vec<Value>, Vec<
     let (_, legal) = engine::checked_actions(&before, &run)?;
     let fight = run
         .combat
-        .as_ref()
+        .as_mut()
         .ok_or_else(|| fail("Missing pre-play combat"))?;
     let hand = list(&before.board, "hand", 32)?;
     let mut identities: BTreeMap<_, _> = fight.player.hand.iter().copied().zip(hand).collect();
@@ -270,6 +320,10 @@ pub(super) fn prepare(obs: &Observation) -> Result<(RunManager, Vec<Value>, Vec<
         "target_index":intended["action"]["target"]["enemy_index"]}))
         .ok_or_else(|| fail("The native target is missing"))?;
     let rng = (fight.rng.clone(), fight.run_rng.clone());
+    let expected_target = observed_block_hit(b, fight).map(|(start, end)| {
+        fight.run_rng.combat_targets = start;
+        end
+    });
     let powers: Vec<_> = fight.powers.iter().cloned().collect();
     let relics = fight.relics.clone();
     let draw = fight.player.draw.clone();
@@ -283,8 +337,18 @@ pub(super) fn prepare(obs: &Observation) -> Result<(RunManager, Vec<Value>, Vec<
     .map_err(|_| fail("The native engine could not reconstruct the manual play"))?;
     let fight = run
         .combat
-        .as_ref()
+        .as_mut()
         .ok_or_else(|| fail("The play did not leave a combat choice"))?;
+    if let Some(expected) = expected_target {
+        if fight.run_rng.combat_targets != expected {
+            return Err(fail(
+                "The observed hit did not consume exactly one target draw",
+            ));
+        }
+        // Never carry the replay stream into the decision. The full RNG
+        // comparison below still rejects changes to any other stream.
+        fight.run_rng.combat_targets = rng.1.combat_targets.clone();
+    }
     let pending = fight
         .pending_choice
         .as_ref()
