@@ -213,6 +213,9 @@ fn rest_model_smoke_all_heroes_match_native_decisions() {
             assert_eq!(got, want);
             let mut result = engine::advise(net, &obs).unwrap();
             assert_eq!(result["legal_actions"], json!(actions));
+            if context == Context::RestUpgrade {
+                super::check_strategy_impact(&obs, &result);
+            }
             result["context"] = json!(context);
             let display = hud::result(
                 super::super::session::Position {

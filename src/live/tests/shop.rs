@@ -320,6 +320,7 @@ fn shop_model_smoke_all_heroes_match_native_decisions() {
             assert_eq!(got, want);
             let mut result = engine::advise(net, &obs).unwrap();
             assert_eq!(result["legal_actions"], json!(actions));
+            super::check_strategy_impact(&obs, &result);
             result["context"] = json!(context);
             result["receive_to_result_ms"] = json!(12);
             let position = super::super::session::Position {

@@ -21,10 +21,12 @@ pub(super) enum Role {
     Energy,
     Scaling,
     Exhaust,
+    ExhaustOnSkill,
     Discard,
     Sly,
     Shivs,
     Poison,
+    PoisonOnHit,
     Orbs,
     Focus,
     Stars,
@@ -57,6 +59,7 @@ pub(super) struct Profile {
 pub(super) struct Link {
     pub mechanism: &'static str,
     pub source_index: usize,
+    pub prerequisite_index: Option<usize>,
     pub payoff_index: Option<usize>,
     pub relic: Option<&'static str>,
     pub summary: Line,
@@ -93,13 +96,13 @@ fn roles(c: &Card, mut add: impl FnMut(Role)) {
     if c.base_damage > 0 || matches!(id, BodySlam | SoulStorm | Barrage | Whirlwind | Skewer) {
         add(Damage);
     }
-    if card_exhausts_inst(c)
-        || matches!(
-            id,
-            TrueGrit | BurningPact | FiendFire | SecondWind | Brand | CorruptionCard
-        )
+    if (card_exhausts_inst(c) && c.card_type != CardType::Power)
+        || matches!(id, TrueGrit | BurningPact | FiendFire | SecondWind | Brand)
     {
         add(Exhaust);
+    }
+    if id == CorruptionCard {
+        add(ExhaustOnSkill);
     }
     if card_sly_in(id, BUILD) {
         add(Sly);
@@ -228,9 +231,12 @@ fn roles(c: &Card, mut add: impl FnMut(Role)) {
     }
     if matches!(
         id,
-        DeadlyPoison | PoisonedStab | NoxiousFumesCard | Snakebite | BouncingFlask | EnvenomCard
+        DeadlyPoison | PoisonedStab | NoxiousFumesCard | Snakebite | BouncingFlask
     ) {
         add(Poison);
+    }
+    if id == EnvenomCard {
+        add(PoisonOnHit);
     }
     // Plasma is deliberately excluded. Focus does not boost its energy.
     if matches!(
@@ -288,9 +294,66 @@ fn roles(c: &Card, mut add: impl FnMut(Role)) {
     ) {
         add(Summon);
     }
-    if matches!(id, NegativePulse | Deathbringer | EndOfDays | Scourge) {
+    if matches!(
+        id,
+        NegativePulse | Deathbringer | EndOfDays | Scourge | NoEscape
+    ) {
         add(Doom);
     }
+}
+
+// A deck witness is a necessary ingredient, never a promise that an attack
+// will penetrate Block or that the required cards will be drawn together.
+fn source_pair(
+    cards: &[Card],
+    roles: &BTreeMap<Role, Vec<usize>>,
+    source: Role,
+    payoff: Option<usize>,
+) -> Option<(usize, Option<usize>)> {
+    use CardId::*;
+    let indexes = |role| roles.get(&role).into_iter().flatten().copied();
+    let available = |i: usize| Some(i) != payoff;
+    for i in indexes(source).filter(|&i| available(i)) {
+        let id = cards[i].card_id;
+        let spare = || {
+            cards
+                .iter()
+                .enumerate()
+                .find(|(j, c)| {
+                    *j != i
+                        && available(*j)
+                        && (id != SecondWind || c.card_type != CardType::Attack)
+                })
+                .map(|(j, _)| j)
+        };
+        let required = match source {
+            Exhaust if !card_exhausts_inst(&cards[i]) => spare(),
+            Discard if payoff.is_none() => spare(),
+            Shivs if id == StormOfSteel => spare(),
+            MultiHit if id == Barrage => indexes(Orbs).find(|&j| available(j)),
+            _ => return Some((i, None)),
+        };
+        if let Some(j) = required {
+            return Some((i, Some(j)));
+        }
+    }
+    // See combat_loop's corruption_exhausts_skill and the Envenom hit hook.
+    // Prefer a direct source. Do not count non-damaging attacks or assume
+    // the resources for a conditional attack such as Barrage or Body Slam.
+    let (enabler, required) = match source {
+        Exhaust => (ExhaustOnSkill, Skill),
+        Poison => (PoisonOnHit, Attack),
+        _ => return None,
+    };
+    let i = indexes(enabler).find(|&i| available(i))?;
+    let j = indexes(required).find(|&j| {
+        available(j)
+            && j != i
+            && (required == Skill
+                || (cards[j].base_damage > 0
+                    && !matches!(cards[j].card_id, Barrage | BodySlam | FiendFire)))
+    })?;
+    Some((i, Some(j)))
 }
 
 impl Profile {
@@ -327,22 +390,32 @@ impl Profile {
                         missing: Line| {
             let payoff = match target {
                 RoleOrCards::Role(role) => self.roles.get(&role).and_then(|v| v.first()).copied(),
-                RoleOrCards::Cards(ids) => cards.iter().position(|c| ids.contains(&c.card_id)),
+                RoleOrCards::Cards(ids) => cards
+                    .iter()
+                    .position(|c| ids.contains(&c.card_id) && !card_unplayable_inst(c)),
             };
             let relic = relic.filter(|r| relics.contains(r));
             if payoff.is_none() && relic.is_none() {
                 return;
             }
-            if let Some(i) = self.roles.get(&source).and_then(|indexes| {
-                indexes
-                    .iter()
-                    .copied()
-                    .find(|i| Some(*i) != payoff || relic.is_some())
-            }) {
+            // Report one demonstrated pair. Prefer a present, active relic,
+            // so a discarded or exhausted card can itself be the witness.
+            let payoff = payoff.filter(|_| relic.is_none());
+            if let Some((i, prerequisite_index)) = source_pair(cards, &self.roles, source, payoff) {
+                let summary = match (source, cards[i].card_id) {
+                    (Exhaust, CorruptionCard) => {
+                        Line::new("При розыгрыше навыка", "On playing a Skill")
+                    }
+                    (Poison, EnvenomCard) => {
+                        Line::new("Если атака нанесёт урон", "If attack damage lands")
+                    }
+                    _ => summary,
+                };
                 self.links.push(Link {
                     mechanism: key,
                     source_index: i,
-                    payoff_index: payoff.filter(|j| *j != i),
+                    prerequisite_index,
+                    payoff_index: payoff,
                     relic: relic.map(|r| r.to_python_name()),
                     summary,
                 });

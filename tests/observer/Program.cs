@@ -252,13 +252,37 @@ const string strategyLine = """{"ru":"Колода","en":"Deck"}""";
 string strategy = hud.Insert(hud.LastIndexOf('}'),
     $$""","strategy":{"version":1,"facts":{{strategyLine}},"tips":[{{strategyLine}},{{strategyLine}},{{strategyLine}}] }""");
 Check(SpireMindHudPacket.Parse(Read(strategy))?.Strategy?.Tips.Length == 3, "bounded deck view");
-foreach (string bad in new[] {
+foreach (string optional in new[] {
+    strategy.Replace("\"strategy\":{\"version\":1", "\"strategy\":{\"version\":99"),
+    strategy.Replace("\"strategy\":{\"version\":1", "\"strategy\":{\"version\":\"1\""),
+    hud.Insert(hud.LastIndexOf('}'), ",\"strategy\":false"),
+    hud.Insert(hud.LastIndexOf('}'), ",\"strategy\":[]"),
+    strategy.Replace("\"facts\":" + strategyLine, "\"facts\":null"),
+    strategy.Replace("\"tips\":[", "\"tips\":[null,"),
     strategy.Replace("\"tips\":[", "\"tips\":[" + strategyLine + ","),
     strategy.Replace("Deck", "[execute]"), strategy.Replace("Deck", "a\\nb"),
+    strategy.Replace("Deck", new string('x', 81)),
+    strategy.Replace("\"en\":\"Deck\"", "\"en\":7"),
+})
+{
+    var baseline = SpireMindHudPacket.Parse(Read(optional));
+    Check(baseline is { Status: "ok", Strategy: null, Suggestions.Length: 2 } &&
+        baseline.Suggestions.SequenceEqual(result.Suggestions!) &&
+        baseline.Suggestions[0] is { CardId: "BASH", InstanceId: 10, CombatId: 3, EnemyIndex: 1 } &&
+        baseline.Matches(7, 7, "a4", 11) && !baseline.Matches(7, 7, "a4", 12) &&
+        !baseline.Matches(7, 8, "a4", 11), "optional failure preserves checked highlight and identity");
+}
+foreach (string bad in new[] {
     strategy.Replace("\"facts\":", "\"execute\":true,\"facts\":"),
+    strategy.Replace("\"ru\":", "\"takeover\":true,\"ru\":"),
+    strategy.Replace("\"tips\":[", "\"tips\":[{\"action\":\"play\"},"),
+    strategy.Replace("\"strategy\":", "\"strategy\":{\"execute\":1},\"strategy\":"),
+    strategy.Replace("\"strategy\":", "\"autoplay\":true,\"strategy\":"),
+    strategy.Replace("\"instance_id\":10,", "").Replace("Deck", "[execute]"),
+    strategy.Replace("\"version\":1", "\"version\":2"),
     strategy.Replace("\"ok\"", "\"clear\""),
 })
-    Check(SpireMindHudPacket.Parse(Read(bad)) == null, "reject malformed strategy or command");
+    Check(SpireMindHudPacket.Parse(Read(bad)) == null, "reject malformed base packet or command");
 const string plan = """
     {"action":"spiremind_hud","version":1,"request_id":"a4","state_id":11,"status":"plan","context":"combat",
      "plan":{"version":1,"boundary":"end_turn","energy_spent":1,"energy_left":0,"potions_used":1,

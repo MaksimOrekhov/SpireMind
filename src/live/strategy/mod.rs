@@ -60,6 +60,67 @@ struct Deck {
     cards: Vec<Card>,
     active: Vec<RelicId>,
     profile: Profile,
+    evidence: Option<Line>,
+}
+
+fn active_relic(r: &Value) -> bool {
+    !relics::toy_box_related(r)
+        && !["status", "observer_relic_status"].iter().any(|k| {
+            r[*k]
+                .as_str()
+                .is_some_and(|s| s.eq_ignore_ascii_case("disabled"))
+        })
+}
+
+// Use only display names from the current public deck. They are already
+// localized by the game. Synthetic inputs can omit them and use stable IDs.
+fn evidence(link: &profile::Link, rows: &[Value], relic_rows: &[Value]) -> Option<Line> {
+    // The HUD bounds strings in UTF-16 code units. Never split a surrogate.
+    let limit = if link.prerequisite_index.is_some() {
+        16
+    } else {
+        20
+    };
+    let title = |row: &Value| {
+        let valid = |s: &&str| {
+            !s.trim().is_empty()
+                && !s.contains(['[', ']', '\u{2028}', '\u{2029}'])
+                && !s.chars().any(char::is_control)
+        };
+        let name = row["name"]
+            .as_str()
+            .filter(valid)
+            .or_else(|| row["id"].as_str().filter(valid))?;
+        let mut short = String::new();
+        let mut units = 0;
+        for ch in name.chars() {
+            units += ch.len_utf16();
+            if units > limit {
+                if short.encode_utf16().count() == limit {
+                    short.pop();
+                }
+                short.push('…');
+                break;
+            }
+            short.push(ch);
+        }
+        Some(short)
+    };
+    let source = title(rows.get(link.source_index)?)?;
+    let payoff = if let Some(id) = link.relic {
+        let row = relic_rows.iter().find(|r| {
+            active_relic(r) && relics::id(r).is_some_and(|relic| relic.to_python_name() == id)
+        })?;
+        title(row)?
+    } else {
+        title(rows.get(link.payoff_index?)?)?
+    };
+    let text = if let Some(j) = link.prerequisite_index {
+        format!("{source} + {} → {payoff}", title(rows.get(j)?)?)
+    } else {
+        format!("{source} + {payoff}")
+    };
+    Some(Line::new(text.clone(), text))
 }
 
 impl Deck {
@@ -70,23 +131,22 @@ impl Deck {
             return Err(schema("empty deck"));
         }
         let cards = rows.iter().map(card).collect::<Result<Vec<_>>>()?;
-        let active = list(run, "relics", 128)?
+        let relic_rows = list(run, "relics", 128)?;
+        let active = relic_rows
             .iter()
-            .filter(|r| {
-                !relics::toy_box_related(r)
-                    && !["status", "observer_relic_status"].iter().any(|k| {
-                        r[*k]
-                            .as_str()
-                            .is_some_and(|s| s.eq_ignore_ascii_case("disabled"))
-                    })
-            })
+            .filter(|r| active_relic(r))
             .map(|r| relics::id(r).ok_or_else(|| schema("strategy relic")))
             .collect::<Result<Vec<_>>>()?;
         let profile = Profile::build(&cards, &active);
+        let evidence = profile
+            .links
+            .first()
+            .and_then(|l| evidence(l, rows, relic_rows));
         Ok(Self {
             cards,
             active,
             profile,
+            evidence,
         })
     }
 }
@@ -205,7 +265,8 @@ struct Panel {
     impact: Option<Line>,
 }
 
-fn panel(p: &Profile, res: Resources, routes: &[Value], impact: Option<Line>) -> Panel {
+fn panel(deck: &Deck, res: Resources, routes: &[Value], impact: Option<Line>) -> Panel {
+    let p = &deck.profile;
     let (a, b, d, n, u) = (
         p.count(Attack),
         p.count(Block),
@@ -219,7 +280,7 @@ fn panel(p: &Profile, res: Resources, routes: &[Value], impact: Option<Line>) ->
             format!("{n} ({u}+) · атак {a} · блок {b} · добор {d}"),
             format!("{n} ({u}+) · atk {a} · block {b} · draw {d}"),
         ),
-        strength: p.links.first().map(|l| l.summary.clone()),
+        strength: deck.evidence.clone(),
         tips: priorities(p, res, routes),
         impact,
     }
@@ -243,6 +304,7 @@ fn same(a: &[Value], b: &[Value], keys: &[&str]) -> bool {
 }
 const CARD_KEYS: &[&str] = &[
     "id",
+    "name",
     "upgrade_level",
     "upgraded",
     "enchantment",
@@ -250,6 +312,7 @@ const CARD_KEYS: &[&str] = &[
 ];
 const RELIC_KEYS: &[&str] = &[
     "id",
+    "name",
     "is_wax",
     "is_melted",
     "status",
@@ -273,6 +336,22 @@ pub(super) struct Cache(Option<Cached>);
 
 impl Cache {
     pub(super) fn view(&mut self, obs: &Observation, answer: &Value) -> Option<Value> {
+        self.optional(|cache| cache.analyze_position(obs, answer))
+    }
+
+    // Keep this boundary strictly downstream of the checked policy. Never
+    // contain a failure of inference, legality, or position validation here.
+    fn optional(&mut self, analyze: impl FnOnce(&mut Self) -> Option<Value>) -> Option<Value> {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| analyze(self))) {
+            Ok(value) => value,
+            Err(_) => {
+                self.0 = None;
+                None
+            }
+        }
+    }
+
+    fn analyze_position(&mut self, obs: &Observation, answer: &Value) -> Option<Value> {
         if !matches!(answer["status"].as_str(), Some("ok" | "forced"))
             || obs.context == Context::CombatChoice
         {
@@ -306,7 +385,7 @@ impl Cache {
             {
                 return Some(view.clone());
             }
-            let view = json!(panel(&entry.deck.profile, res, &[], None));
+            let view = json!(panel(&entry.deck, res, &[], None));
             entry.combat = Some((res, view.clone()));
             return Some(view);
         }
@@ -316,7 +395,7 @@ impl Cache {
             &[]
         };
         let effect = impact::explain(&entry.deck, b, answer, res);
-        Some(json!(panel(&entry.deck.profile, res, routes, effect)))
+        Some(json!(panel(&entry.deck, res, routes, effect)))
     }
 }
 
@@ -337,7 +416,7 @@ fn report(b: &Value) -> Result<Value> {
         "cards":cards,"facts":{"size":p.size,"upgraded":p.upgraded,"energy_curve":p.fixed_cost,
         "x_cost":p.x_cost,"other_cost":p.nonstandard,"sources":p.roles},
         "interactions":p.links,"heuristics":priorities(p,res,routes),
-        "panel":panel(p,res,routes,None)}),
+        "panel":panel(&deck,res,routes,None)}),
     )
 }
 

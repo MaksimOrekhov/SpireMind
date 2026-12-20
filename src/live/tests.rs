@@ -21,6 +21,118 @@ mod rest;
 mod rewards;
 mod shop;
 
+// Called only after real engine::advise on a checked observation. Keep a
+// reproducible audit of which action actually won, including absent impact.
+fn check_strategy_impact(obs: &observation::Observation, advice: &Value) {
+    let mut result = advice.clone();
+    assert_eq!(result["status"], "ok");
+    result["context"] = json!(obs.context);
+    let pos = Position {
+        session: 1,
+        state_id: 2,
+        request_id: 3,
+    };
+    let base = hud::result(pos, &result).unwrap();
+    let selected = &result["recommendations"][0]["representative_action_id"];
+    let action = result["legal_actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["action_id"] == *selected)
+        .unwrap()["action"]
+        .clone();
+    let run = &obs.board["run_state"];
+    let mut cache = super::strategy::Cache::default();
+    if let Some(view) = cache.view(obs, &result) {
+        result["strategy"] = view;
+    }
+    let mut display = hud::result(pos, &result).unwrap();
+    let panel = display
+        .as_object_mut()
+        .unwrap()
+        .remove("strategy")
+        .unwrap_or(Value::Null);
+    assert_eq!(base, display);
+    let impact = &panel["impact"];
+    println!(
+        "strategy_impact {}",
+        json!({"hero":run["character"],"ascension":run["ascension"],
+        "context":obs.context,"action":action,"impact":impact})
+    );
+    let en = impact["en"].as_str().expect("missing strategy impact");
+    assert!(!en.is_empty() && impact["ru"].as_str().is_some_and(|s| !s.is_empty()));
+    assert_eq!(display["suggestions"][0]["display_kind"], action["kind"]);
+    match action["kind"].as_str().unwrap() {
+        "reward_card" => {
+            assert_eq!(display["suggestions"][0]["card_id"], action["id"]);
+            assert_eq!(
+                obs.board["cards"][action["offer_index"].as_u64().unwrap() as usize]["id"],
+                action["id"]
+            );
+            match action["id"].as_str().unwrap() {
+                "ANGER" => assert_eq!(en, "Attacks · 2 → 3"),
+                "SHRUG_IT_OFF" => assert_eq!(en, "Draw · 0 → 1"),
+                _ => panic!("unknown reward fixture"),
+            }
+        }
+        "skip" => assert_eq!(
+            en,
+            format!(
+                "Skip · stays at {} cards",
+                run["master_deck"].as_array().unwrap().len()
+            )
+        ),
+        "shop_offer" | "shop_remove_pick" => {
+            let left = run["gold"].as_u64().unwrap() - action["price"].as_u64().unwrap();
+            assert!(en.contains(&format!(" {left} gold")));
+            assert_eq!(display["suggestions"][0]["price"], action["price"]);
+            assert_eq!(
+                display["suggestions"][0]["instance_id"],
+                action["instance_id"]
+            );
+            if action["kind"] == "shop_remove_pick" {
+                let idx = action["deck_index"].as_u64().unwrap() as usize;
+                assert_eq!(run["master_deck"][idx]["id"], action["id"]);
+                assert_eq!(display["suggestions"][0]["card_id"], action["id"]);
+            } else if action["shop_kind"] != "remove_card" {
+                assert_eq!(display["suggestions"][0]["item_id"], action["id"]);
+            }
+            match action["id"].as_str() {
+                Some("BACKFLIP") => assert!(en.starts_with("Draw · 0 → 1 · ")),
+                Some("GRAVE_WARDEN" | "GLACIER") => assert!(en.starts_with("Block · 4 → 5 · ")),
+                Some("DEFEND_IRONCLAD") => assert!(en.starts_with("Block · 4 → 3 · ")),
+                Some("DUALCAST") => {
+                    let n = run["master_deck"].as_array().unwrap().len();
+                    assert!(en.starts_with(&format!("Size · {n} → {} · ", n - 1)));
+                }
+                Some("STRIKE_SILENT") => assert!(en.starts_with("Attacks · 7 → 6 · ")),
+                Some("STRIKE_REGENT" | "STRIKE_NECROBINDER") => {
+                    assert!(en.starts_with("Attacks · 6 → 5 · "))
+                }
+                _ => {}
+            }
+        }
+        "shop_leave" => assert_eq!(en, format!("Leave · {} gold", run["gold"])),
+        "rest_upgrade_pick" => {
+            assert_eq!(
+                display["suggestions"][0]["instance_id"],
+                action["instance_id"]
+            );
+            let idx = action["deck_index"].as_u64().unwrap() as usize;
+            assert_eq!(run["master_deck"][idx]["id"], action["id"]);
+            match action["id"].as_str().unwrap() {
+                "BASH" => assert_eq!(en, "Base damage · 8 → 10"),
+                "ZAP" => assert_eq!(en, "Cost · 1 → 0"),
+                "NEUTRALIZE" => assert_eq!(en, "Base damage · 3 → 4"),
+                "FALLING_STAR" => assert_eq!(en, "Base damage · 8 → 12"),
+                "BODYGUARD" => assert_eq!(en, "Upgrade keeps deck size"),
+                _ => assert!(en.contains("→") || en == "Upgrade keeps deck size"),
+            }
+        }
+        _ => panic!("unexpected strategy replay context"),
+    }
+}
+
 // Hand-authored, artificial Advisor wire, not a capture from Slay the Spire 2.
 fn card(id: &str, name: &str, kind: &str, cost: u8, target: &str) -> Value {
     json!({"id":id,"name":name,"type":kind,"cost":cost,"base_cost":cost,"effective_cost":cost,"upgrade_level":0,"target_type":target,"stats":null})
@@ -1974,7 +2086,10 @@ fn live_model_smoke_synthetic_wire_real_instinct() {
                             .any(|a| a["action"]["card"]["effective_cost"] == 0)
                     );
                 }
-                Context::CardReward => assert!(legal.iter().any(|a| a["action"]["kind"] == "skip")),
+                Context::CardReward => {
+                    assert!(legal.iter().any(|a| a["action"]["kind"] == "skip"));
+                    check_strategy_impact(&o, &result);
+                }
                 Context::Map => assert_eq!(legal.len(), 2),
                 Context::Shop
                 | Context::ShopRemoval

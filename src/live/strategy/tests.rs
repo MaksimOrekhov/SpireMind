@@ -120,7 +120,7 @@ fn hybrid_has_independent_evidence_and_no_phantom_pairs() {
 fn combat_cache_excludes_ephemeral_state_and_retires_stale_advice() {
     let mut obs = Observation {
         context: Context::Combat,
-        board: board(&[CardId::Survivor]),
+        board: board(&[CardId::Survivor, CardId::DefendSilent]),
     };
     let answer = json!({"status":"ok"});
     let mut cache = Cache::default();
@@ -162,6 +162,188 @@ fn combat_cache_excludes_ephemeral_state_and_retires_stale_advice() {
 fn answer(action: Value) -> Value {
     json!({"status":"ok","context":"card_reward","recommendations":[{"representative_action_id":42,"policy_probability":0.8}],
      "legal_actions":[{"action_id":42,"action":action}]})
+}
+
+#[test]
+fn each_mechanism_needs_two_distinct_witnesses() {
+    use CardId::*;
+    let _scope = Scope::enter(BUILD);
+    for (key, source, payoff) in [
+        ("exhaust", Offering, FeelNoPainCard),
+        ("strength", TwinStrike, Inflame),
+        ("block", ShrugItOff, BodySlam),
+        ("discard", Survivor, Reflex),
+        ("shiv", BladeDance, AccuracyCard),
+        ("poison", DeadlyPoison, Accelerant),
+        ("focus", Zap, Defragment),
+        ("stars", Glow, FallingStar),
+        ("forge", TheSmith, SummonForth),
+        ("osty", Bodyguard, Fetch),
+        ("souls", GraveWarden, Haunt),
+        ("doom", Scourge, NoEscape),
+    ] {
+        for ids in [
+            vec![source],
+            vec![payoff],
+            vec![source, payoff],
+            vec![payoff, source],
+        ] {
+            let r = report(&board(&ids)).unwrap();
+            let found = r["interactions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|l| l["mechanism"] == key);
+            assert_eq!(found.is_some(), ids.len() == 2, "{key} {ids:?}");
+            if let Some(link) = found {
+                assert_ne!(link["source_index"], link["payoff_index"]);
+                let text = r["panel"]["strength"]["en"].as_str().unwrap();
+                for id in &ids {
+                    assert!(text.contains(id.to_python_name()), "{key} {text}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn enablers_require_a_skill_or_a_damaging_attack_and_doom_can_stack() {
+    use CardId::*;
+    let _scope = Scope::enter(BUILD);
+    for (enabler, payoff, wrong, right, key) in [
+        (
+            CorruptionCard,
+            FeelNoPainCard,
+            Bash,
+            DefendIronclad,
+            "exhaust",
+        ),
+        (
+            EnvenomCard,
+            Accelerant,
+            DefendSilent,
+            StrikeSilent,
+            "poison",
+        ),
+    ] {
+        for ids in [vec![enabler, payoff], vec![enabler, payoff, wrong]] {
+            let r = report(&board(&ids)).unwrap();
+            assert!(r["facts"]["sources"][key].is_null());
+            assert_eq!(r["interactions"], json!([]));
+        }
+        let r = report(&board(&[enabler, payoff, right])).unwrap();
+        let link = &r["interactions"][0];
+        assert_eq!(link["mechanism"], key);
+        assert_eq!(link["prerequisite_index"], 2);
+        assert_eq!(link["source_index"], 0);
+        assert_eq!(link["payoff_index"], 1);
+        assert!(
+            r["panel"]["strength"]["en"]
+                .as_str()
+                .unwrap()
+                .contains(right.to_python_name())
+        );
+    }
+    for ids in [
+        vec![EnvenomCard, Accelerant, BodySlam],
+        vec![BurningPact, FeelNoPainCard],
+        vec![Barrage, Inflame],
+        vec![StormOfSteel, AccuracyCard],
+    ] {
+        assert_eq!(
+            report(&board(&ids)).unwrap()["interactions"],
+            json!([]),
+            "{ids:?}"
+        );
+    }
+    let twice = report(&board(&[NoEscape, NoEscape])).unwrap();
+    assert_eq!(twice["facts"]["sources"]["doom"], json!([0, 1]));
+    assert_eq!(twice["interactions"][0]["mechanism"], "doom");
+    assert_ne!(
+        twice["interactions"][0]["source_index"],
+        twice["interactions"][0]["payoff_index"]
+    );
+}
+
+#[test]
+fn relics_must_be_active_and_localized_evidence_tracks_the_current_deck() {
+    use CardId::*;
+    let _scope = Scope::enter(BUILD);
+    for (id, source, key) in [
+        (RelicId::CharonsAshes, Offering, "exhaust"),
+        (RelicId::Vajra, TwinStrike, "strength"),
+        (RelicId::DataDisk, Zap, "focus"),
+        (RelicId::Tingsha, Survivor, "discard"),
+    ] {
+        let mut b = board(&[source, DefendIronclad]);
+        let name = id.to_python_name();
+        b["run_state"]["relics"] = json!([{"id":name}]);
+        let v = report(&b).unwrap();
+        assert_eq!(v["interactions"][0]["mechanism"], key);
+        assert_eq!(v["interactions"][0]["relic"], name);
+        assert!(
+            v["panel"]["strength"]["en"]
+                .as_str()
+                .unwrap()
+                .contains(name)
+        );
+        b["run_state"]["relics"][0]["observer_relic_status"] = json!("disabled");
+        assert_eq!(report(&b).unwrap()["interactions"], json!([]));
+    }
+    let mut obs = Observation {
+        context: Context::Combat,
+        board: board(&[TwinStrike]),
+    };
+    let input = json!({"status":"ok"});
+    let mut cache = Cache::default();
+    obs.board["run_state"]["master_deck"][0]["name"] = json!("Двойной удар");
+    obs.board["run_state"]["relics"] = json!([{"id":"VAJRA","name":"Ваджра"}]);
+    assert_eq!(
+        cache.view(&obs, &input).unwrap()["strength"]["ru"],
+        "Двойной удар + Ваджра"
+    );
+    obs.board["run_state"]["master_deck"][0]["name"] = json!("Twin Strike");
+    obs.board["run_state"]["relics"][0]["name"] = json!("Vajra");
+    assert_eq!(
+        cache.view(&obs, &input).unwrap()["strength"]["en"],
+        "Twin Strike + Vajra"
+    );
+    obs.board["run_state"]["master_deck"][0]["name"] = json!("🎴".repeat(45));
+    let truncated = cache.view(&obs, &input).unwrap();
+    let text = truncated["strength"]["en"].as_str().unwrap();
+    assert!(text.ends_with("… + Vajra") && text.encode_utf16().count() <= 43);
+    obs.board["run_state"]["relics"][0]["status"] = json!("Disabled");
+    assert!(cache.view(&obs, &input).unwrap()["strength"].is_null());
+}
+
+#[test]
+fn optional_analysis_failure_preserves_baseline_and_worker_can_recover() {
+    let mut obs = Observation {
+        context: Context::CardReward,
+        board: board(&[CardId::Bash]),
+    };
+    let mut advice = answer(json!({"kind":"skip"}));
+    let pos = Position {
+        session: 1,
+        state_id: 1,
+        request_id: 4,
+    };
+    let expected = hud::result(pos, &advice).unwrap();
+    let mut cache = Cache::default();
+    assert!(cache.view(&obs, &advice).is_some());
+    assert!(
+        cache
+            .optional(|_| panic!("injected optional failure"))
+            .is_none()
+    );
+    assert!(cache.0.is_none());
+    obs.board["run_state"]["master_deck"][0]["id"] = json!("UNKNOWN_CARD");
+    if let Some(panel) = cache.view(&obs, &advice) {
+        advice["strategy"] = panel;
+    }
+    assert_eq!(hud::result(pos, &advice).unwrap(), expected);
+    obs.board = board(&[CardId::Bash]);
+    assert!(cache.view(&obs, &advice).is_some());
 }
 
 #[test]

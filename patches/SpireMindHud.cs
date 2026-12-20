@@ -367,24 +367,36 @@ internal sealed partial class SimHud
         }
         if (packet.Status == "ok")
             AddSpireMindLine(SpireMindText("Model choice probability", "Вероятность выбора модели"), SpireMindMuted, 12);
+        if (rows.Count > 0 && rows[0].Mark is { } best)
+            SimHighlights.Instance.Show(new[] { best }, player, decision, showTarget: true);
         if (showStrategy && packet.Strategy is { } view)
+            AppendSpireMindStrategy(view);
+        _advicePanel!.Visible = true;
+        ShrinkAdvicePanelToFit();
+        _spireMindPainted = true;
+        return true;
+    }
+
+    private void AppendSpireMindStrategy(SpireMindStrategy view)
+    {
+        int original = _spireMindLineCount;
+        try
         {
             string Local(SpireMindLine line) => SpireMindText(line.En, line.Ru);
             var accent = new Color(0.54f, 0.88f, 0.82f);
             AddSpireMindLine(SpireMindText("Deck · F5", "Колода · F5") + "   " + Local(view.Facts), accent, 13);
             if (view.Strength != null)
-                AddSpireMindLine(Local(view.Strength), SpireMindMuted, 13);
+                AddSpireMindLine(SpireMindText("Pair · ", "Связка · ") + Local(view.Strength), SpireMindMuted, 13);
             if (view.Impact != null)
                 AddSpireMindLine(SpireMindText("For ★ · ", "Для ★ · ") + Local(view.Impact), accent, 13);
             foreach (var tip in view.Tips)
                 AddSpireMindLine(SpireMindText("Consider · ", "Ориентир · ") + Local(tip), SpireMindMuted, 13);
         }
-        if (rows.Count > 0 && rows[0].Mark is { } best)
-            SimHighlights.Instance.Show(new[] { best }, player, decision, showTarget: true);
-        _advicePanel!.Visible = true;
-        ShrinkAdvicePanelToFit();
-        _spireMindPainted = true;
-        return true;
+        catch (Exception ex)
+        {
+            DiscardSpireMindLines(original);
+            Logger.Log($"[SpireMind] Strategy discarded: {ex.Message}");
+        }
     }
 
     // A second section only. Never change the highlight, best action or latency.
@@ -428,13 +440,18 @@ internal sealed partial class SimHud
         }
         catch (Exception ex)
         {
-            while (_spireMindLineCount > original)
-            {
-                int i = --_spireMindLineCount;
-                if (i < _spireMindLines.Count && GodotObject.IsInstanceValid(_spireMindLines[i]))
-                    _spireMindLines[i].Visible = false;
-            }
+            DiscardSpireMindLines(original);
             Logger.Log($"[SpireMind] Preview discarded: {ex.Message}");
+        }
+    }
+
+    private void DiscardSpireMindLines(int original)
+    {
+        while (_spireMindLineCount > original)
+        {
+            int i = --_spireMindLineCount;
+            if (i < _spireMindLines.Count && GodotObject.IsInstanceValid(_spireMindLines[i]))
+                _spireMindLines[i].Visible = false;
         }
     }
 
