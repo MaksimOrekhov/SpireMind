@@ -23,7 +23,7 @@ def instrument(output):
 
     for file, declaration, name in (
         ("SpireMindHud", "private void TickSpireMindHud()", "hud_tick"),
-        ("SpireMindHud", "internal bool DrawSpireMindHud(SpireMindHudPacket packet, Player player, SimScreenDecision? decision)", "hud_redraw"),
+        ("SpireMindHud", "internal bool DrawSpireMindHud(SpireMindHudPacket packet, Player player, SimScreenDecision? decision, bool showStrategy)", "hud_redraw"),
         ("SimHighlights", "private void OnFrame()", "highlight_frame"),
         ("SimHighlights", "private void PlaceRing(Ring r, NPlayerHand? handUi, bool visible)", "place_ring"),
         ("SimHighlights", "private static void EnsureCardGlow(Ring r, NCard card, bool visible)", "card_glow"),

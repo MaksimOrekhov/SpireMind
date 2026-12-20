@@ -382,13 +382,14 @@
          {
 --- a/spire-mentor-mod/SimHotkeys.cs
 +++ b/spire-mentor-mod/SimHotkeys.cs
-@@ -112,6 +112,13 @@
+@@ -112,6 +112,14 @@
              {
                  return;
              }
 +            if (SpireMindCurrentSchema.HudEnabled)
 +            {
 +                RegisterAction(ActionToggleHud, Key.F4);
++                RegisterAction("spiremind_strategy", Key.F5);
 +                BindActions(manager);
 +                _installed = true;
 +                return;
@@ -396,13 +397,14 @@
              RegisterAction(ActionHelp, Key.F1);
              RegisterAction(ActionToggleHud, Key.F4);
              RegisterAction(ActionToggleLog, Key.L, ctrl: true);
-@@ -171,6 +178,11 @@
+@@ -171,6 +179,12 @@
 
      private static void BindActions(NHotkeyManager manager)
      {
 +        if (SpireMindCurrentSchema.HudEnabled)
 +        {
 +            SimGameApi.PushHotkeyPressedBinding(manager, ActionToggleHud, SimAdvisor.Instance.ToggleSpireMindHud);
++            SimGameApi.PushHotkeyPressedBinding(manager, "spiremind_strategy", SimAdvisor.Instance.ToggleSpireMindStrategy);
 +            return;
 +        }
          SimGameApi.PushHotkeyPressedBinding(manager, ActionHelp, SimActions.ToggleHelp);

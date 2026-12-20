@@ -64,6 +64,14 @@ internal sealed partial class SimAdvisor
         }
     }
 
+    private bool _strategyHidden;
+
+    internal void ToggleSpireMindStrategy()
+    {
+        _strategyHidden = !_strategyHidden;
+        _hudDirty = true;
+    }
+
     internal void ToggleSpireMindHud()
     {
         _hudHidden = !_hudHidden;
@@ -164,7 +172,7 @@ internal sealed partial class SimAdvisor
                     object? screen = decision?.Screen;
                     string? key = decision != null ? ObserverKey(decision) : CurrentCombatObserverKey();
                     if (_hudLease!.DisplayMatches(connection, _positionEpoch, screen, key) &&
-                        (!_hudDirty || SimHud.Instance.DrawSpireMindHud(delivery.Packet, player, decision)))
+                        (!_hudDirty || SimHud.Instance.DrawSpireMindHud(delivery.Packet, player, decision, !_strategyHidden)))
                     {
                         if (_preview != null && decision == null)
                             SimHud.Instance.AppendSpireMindPlan(_preview, player);
@@ -324,7 +332,7 @@ internal sealed partial class SimHud
         _spireMindPainted = true;
     }
 
-    internal bool DrawSpireMindHud(SpireMindHudPacket packet, Player player, SimScreenDecision? decision)
+    internal bool DrawSpireMindHud(SpireMindHudPacket packet, Player player, SimScreenDecision? decision, bool showStrategy)
     {
         ClearSpireMindHud();
         if (!EnsureLayer())
@@ -359,6 +367,18 @@ internal sealed partial class SimHud
         }
         if (packet.Status == "ok")
             AddSpireMindLine(SpireMindText("Model choice probability", "Вероятность выбора модели"), SpireMindMuted, 12);
+        if (showStrategy && packet.Strategy is { } view)
+        {
+            string Local(SpireMindLine line) => SpireMindText(line.En, line.Ru);
+            var accent = new Color(0.54f, 0.88f, 0.82f);
+            AddSpireMindLine(SpireMindText("Deck · F5", "Колода · F5") + "   " + Local(view.Facts), accent, 13);
+            if (view.Strength != null)
+                AddSpireMindLine(Local(view.Strength), SpireMindMuted, 13);
+            if (view.Impact != null)
+                AddSpireMindLine(SpireMindText("For ★ · ", "Для ★ · ") + Local(view.Impact), accent, 13);
+            foreach (var tip in view.Tips)
+                AddSpireMindLine(SpireMindText("Consider · ", "Ориентир · ") + Local(tip), SpireMindMuted, 13);
+        }
         if (rows.Count > 0 && rows[0].Mark is { } best)
             SimHighlights.Instance.Show(new[] { best }, player, decision, showTarget: true);
         _advicePanel!.Visible = true;

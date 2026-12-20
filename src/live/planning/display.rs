@@ -220,6 +220,7 @@ mod tests {
         let cancel = slot.cancel.clone();
         slot.enqueue(
             Job {
+                strategy: false,
                 observation: native_current::sanitize(&native_board()).unwrap(),
                 position: p,
                 received: now,

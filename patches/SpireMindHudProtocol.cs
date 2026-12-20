@@ -60,10 +60,26 @@ internal sealed record SpireMindTurn(
         PotionsUsed == Steps.Count(s => s.DisplayKind == "potion");
 }
 
+internal sealed record SpireMindLine(string Ru, string En)
+{
+    private static bool Plain(string text) => text is { Length: > 0 and <= 80 } &&
+        !text.Any(c => char.IsControl(c) || c is '[' or ']' or '\u2028' or '\u2029');
+    internal bool Valid() => Plain(Ru) && Plain(En);
+}
+
+internal sealed record SpireMindStrategy(int Version, SpireMindLine Facts,
+    SpireMindLine? Strength, SpireMindLine? Impact, SpireMindLine[] Tips)
+{
+    internal bool Valid() => Version == 1 && Facts?.Valid() == true &&
+        Strength?.Valid() != false && Impact?.Valid() != false &&
+        Tips is { Length: <= 3 } && Tips.All(t => t?.Valid() == true);
+}
+
 internal sealed record SpireMindHudPacket(
     string Action, int Version, string RequestId, long StateId, string Status,
     string? Context, SpireMindSuggestion[]? Suggestions, double? ReceiveToResultMs,
-    double? ForwardMs, string? Reason, long? ReceivedQpc, SpireMindTurn? Plan = null)
+    double? ForwardMs, string? Reason, long? ReceivedQpc, SpireMindTurn? Plan = null,
+    SpireMindStrategy? Strategy = null)
 {
     internal const int WireVersion = 1;
     private static readonly JsonSerializerOptions Wire = new()
@@ -108,6 +124,9 @@ internal sealed record SpireMindHudPacket(
             if (packet == null || packet.Action != "spiremind_hud" || packet.Version != WireVersion ||
                 packet.StateId <= 0 || packet.RequestId is not { Length: > 1 and <= 21 } id || id[0] != 'a' ||
                 !long.TryParse(id[1..], out long request) || request <= 0 || id != $"a{request}")
+                return null;
+            if (packet.Strategy is { } strategy &&
+                (packet.Status is not ("ok" or "forced") || !strategy.Valid()))
                 return null;
             if (packet.Status == "plan")
                 return packet.Context == "combat" && packet.Suggestions == null &&

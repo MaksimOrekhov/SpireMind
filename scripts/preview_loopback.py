@@ -46,6 +46,8 @@ def sample(args, mode, paths, references):
                     raw.update(**pos, capabilities=dict(
                         spiremind_native_current=1, spiremind_power_visibility=1,
                         spiremind_lease=1, spiremind_hud=1, spiremind_plan=int(mode != 'old')))
+                    if args.strategy and mode == 'on':
+                        raw['capabilities']['spiremind_strategy'] = 1
                     send(sock, raw)
                     ack = json.loads(stream.readline())
                     check(ack['action'] == 'advice' and set(ack['advice']) == {'hand_back'}, 'ack')
@@ -56,6 +58,13 @@ def sample(args, mode, paths, references):
                     start = perf_counter()
                     check(advice['action'] == 'spiremind_hud' and advice['state_id'] == i and
                           advice['status'] in ('ok', 'forced', 'blocked'), 'baseline must lead')
+                    if args.strategy and mode == 'on' and advice['status'] != 'blocked':
+                        view = advice['strategy']
+                        check(view['version'] == 1 and len(view['tips']) <= 3 and
+                              all(view['facts'][lang] for lang in ('ru', 'en')), 'deck view')
+                        counts['strategy'] += 1
+                    else:
+                        check('strategy' not in advice, 'unsolicited deck view')
                     latency.append(advice['receive_to_result_ms'])
                     counts[advice.get('reason') or advice['status']] += 1
                     if select.select([sock], [], [], .19 if advice['status'] == 'ok' else .01)[0]:
@@ -69,7 +78,8 @@ def sample(args, mode, paths, references):
                         plans.write(json.dumps(p) + '\n')
                     send(sock, dict(**pos, type='spiremind_withdraw'))
                     clear = json.loads(stream.readline())
-                    check(clear['status'] == 'clear' and clear['state_id'] == i, 'late packet')
+                    check(clear['status'] == 'clear' and clear['state_id'] == i and
+                          'strategy' not in clear, 'late packet')
         finally:
             proc.terminate()
             proc.wait(timeout=10)
@@ -86,6 +96,7 @@ def sample(args, mode, paths, references):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--strategy', action='store_true', help='check negotiated deck advice')
     for name in ('exe', 'release_info', 'archive', 'output'):
         parser.add_argument(name, type=Path)
     args = parser.parse_args()

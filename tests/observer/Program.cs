@@ -50,9 +50,10 @@ const string input = """
     """;
 var frameA = SpireMindCurrent.Combat(JsonSerializer.Deserialize<Dictionary<string, object>>(input)!);
 var withCaps = JsonSerializer.Deserialize<Dictionary<string, object>>(input)!;
-withCaps["capabilities"] = new { spiremind_plan = 1, future_data = 1 };
+withCaps["capabilities"] = new { spiremind_plan = 1, spiremind_strategy = 1, future_data = 1 };
 var projected = SpireMindCurrent.Combat(withCaps);
 Check(projected["capabilities"]?["spiremind_plan"]?.GetValue<int>() == 1 &&
+      projected["capabilities"]?["spiremind_strategy"]?.GetValue<int>() == 1 &&
       projected["capabilities"]?["future_data"] == null &&
       SpireMindCurrent.Key(frameA) == SpireMindCurrent.Key(projected), "combat plan negotiation survives projection");
 var frameB = SpireMindCurrent.Combat(JsonSerializer.Deserialize<Dictionary<string, object>>(
@@ -247,6 +248,17 @@ const string hud = """
                     {"display_kind":"end_turn","policy_probability":0.2}]}
     """;
 var result = SpireMindHudPacket.Parse(Read(hud)) ?? throw new Exception("missing HUD result");
+const string strategyLine = """{"ru":"Колода","en":"Deck"}""";
+string strategy = hud.Insert(hud.LastIndexOf('}'),
+    $$""","strategy":{"version":1,"facts":{{strategyLine}},"tips":[{{strategyLine}},{{strategyLine}},{{strategyLine}}] }""");
+Check(SpireMindHudPacket.Parse(Read(strategy))?.Strategy?.Tips.Length == 3, "bounded deck view");
+foreach (string bad in new[] {
+    strategy.Replace("\"tips\":[", "\"tips\":[" + strategyLine + ","),
+    strategy.Replace("Deck", "[execute]"), strategy.Replace("Deck", "a\\nb"),
+    strategy.Replace("\"facts\":", "\"execute\":true,\"facts\":"),
+    strategy.Replace("\"ok\"", "\"clear\""),
+})
+    Check(SpireMindHudPacket.Parse(Read(bad)) == null, "reject malformed strategy or command");
 const string plan = """
     {"action":"spiremind_hud","version":1,"request_id":"a4","state_id":11,"status":"plan","context":"combat",
      "plan":{"version":1,"boundary":"end_turn","energy_spent":1,"energy_left":0,"potions_used":1,
