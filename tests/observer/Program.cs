@@ -235,6 +235,17 @@ string eventKey = SpireMindCurrent.EventKey(eventState, new { Gold = 70 });
 var eventLease = new SpireMindLease(4, "a44", 44, 20, null, eventKey);
 Check(eventLease.Confirm(4, 20, null, SpireMindCurrent.ScreenKey("event", eventKey, eventState)) != null,
     "unchanged event can renew its lease");
+Check(eventLease.Confirm(5, 20, null, eventKey) is null, "event reconnect invalidates");
+Check(eventLease.Confirm(4, 20, null, SpireMindCurrent.EventKey(eventState, new { Gold = 69 })) is null,
+    "event resources invalidate");
+var originalOptions = eventState["event_options"];
+eventState["event_options"] = new[] { new { Gold = 101 } };
+Check(eventLease.Confirm(4, 20, null, SpireMindCurrent.EventKey(eventState, new { Gold = 70 })) is null,
+    "changed event cost invalidates");
+eventState["event_options"] = originalOptions;
+Check(SpireMindCurrent.EventKey(eventState, new { Buttons = new ulong[] { 11, 12 } }) !=
+    SpireMindCurrent.EventKey(eventState, new { Buttons = new ulong[] { 11, 13 } }),
+    "replaced event button invalidates even with identical text");
 eventState["event_page"] = "KEEP_THE_KEY";
 Check(SpireMindCurrent.EventKey(eventState, new { Gold = 70 }) != eventKey, "event page retires old advice");
 Check(SpireMindCurrent.ScreenKey("event", eventKey, new()) is null, "closed event cannot confirm");

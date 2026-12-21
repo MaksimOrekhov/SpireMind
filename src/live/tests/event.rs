@@ -31,6 +31,53 @@ fn native_event(hero: CharacterId, id: &str) -> RunManager {
         .coord;
     run.debug_place_on_map(1, coord, vec![coord], coord.row + 1, coord.row + 1)
         .unwrap();
+    // Retain original resources for the SM-04.3 regression panel.
+    if matches!(
+        id,
+        "ZEN_WEAVER"
+            | "TEA_MASTER"
+            | "LUMINOUS_CHOIR"
+            | "MORPHIC_GROVE"
+            | "CRYSTAL_SPHERE"
+            | "RANWID_THE_ELDER"
+            | "WELCOME_TO_WONGOS"
+            | "ENDLESS_CONVEYOR"
+    ) {
+        run.run_state.gold = 300;
+    }
+    if matches!(
+        id,
+        "THE_FUTURE_OF_POTIONS" | "RANWID_THE_ELDER" | "STONE_OF_ALL_TIME"
+    ) {
+        use sts2_core::{RelicId, potions::PotionKind};
+        run.run_state.potions = vec![PotionKind::BloodPotion, PotionKind::FirePotion];
+        run.run_state.potion_slot_indices = vec![0, 1];
+        run.run_state.relics.push(RelicId::Anchor);
+    }
+    if id == "RELIC_TRADER" {
+        use sts2_core::RelicId;
+        run.run_state.relics.extend([
+            RelicId::Anchor,
+            RelicId::BloodVial,
+            RelicId::HappyFlower,
+            RelicId::BagOfMarbles,
+            RelicId::MealTicket,
+        ]);
+    }
+    if id == "WAR_HISTORIAN_REPY" {
+        let key = sts2_content::cards::spec_index::card_pod_from_id(
+            sts2_core::cards::CardId::LanternKey,
+            false,
+        )
+        .unwrap();
+        run.run_state.master_deck.push(key);
+    }
+    if id == "SLIPPERY_BRIDGE" {
+        let mut ids = std::collections::BTreeSet::new();
+        run.run_state
+            .master_deck
+            .retain(|c| ids.insert(c.card_id.to_python_name()));
+    }
     graft::enter_event(&mut run, id).unwrap();
     run
 }
@@ -151,6 +198,14 @@ fn declared_frame(run: &RunManager, page: &str, profile: &Value) -> Value {
     raw["event_trail"] = profile["after"]
         .as_str()
         .map_or_else(|| json!([]), |key| json!([format!("{key}.title")]));
+    if let Some(trail) = profile["trail"].as_array() {
+        raw["event_trail"] = json!(
+            trail
+                .iter()
+                .map(|k| format!("{}.title", k.as_str().unwrap()))
+                .collect::<Vec<_>>()
+        );
+    }
     let infos = run_wire::event_option_infos(run);
     let inputs = infos
         .as_array()
@@ -161,16 +216,35 @@ fn declared_frame(run: &RunManager, page: &str, profile: &Value) -> Value {
         .enumerate()
         .map(|(index, (slot, info))| {
             let key = info["loc_key"].as_str().unwrap();
+            let locked = format!("{key}_LOCKED");
+            let key = if info["enabled"] == false && !profile["options"][&locked].is_null() {
+                &locked
+            } else {
+                key
+            };
             let declared = profile["options"][key]
                 .as_object()
                 .unwrap_or_else(|| panic!("Undeclared native option {key} for {page}"));
             let terms = declared
                 .iter()
                 .map(|(field, kind)| {
-                    let observed = if kind == "int" {
-                        info["vars"][field].clone()
-                    } else {
-                        kind.clone()
+                    let observed = match kind.as_str().unwrap() {
+                        "int" => info["vars"][field].clone(),
+                        "potion_rarity" => json!(
+                            info["title_vars"]["Rarity"]
+                                .as_str()
+                                .unwrap()
+                                .to_ascii_uppercase()
+                        ),
+                        "potion" | "relic" | "offer_relic" | "unique_card" | "card_type"
+                        | "card_rarity" => json!(
+                            info["vars"][field]
+                                .as_str()
+                                .unwrap()
+                                .trim_end_matches(".title")
+                                .to_ascii_uppercase()
+                        ),
+                        fixed => json!(fixed.split_once(':').map_or(fixed, |(_, id)| id)),
                     };
                     (field.clone(), observed)
                 })
@@ -184,6 +258,26 @@ fn declared_frame(run: &RunManager, page: &str, profile: &Value) -> Value {
 }
 
 fn advance(run: &mut RunManager, profile: &Value) {
+    if let Some(trail) = profile["trail"].as_array() {
+        for key in trail {
+            let spec =
+                sts2_content::events::dispatch::spec_for(run.run_state.current_event.unwrap());
+            let visible = sts2_content::events::dispatch::present(&run.run_state).unwrap();
+            let option = visible
+                .iter()
+                .find(|o| key == o.loc_key && o.enabled)
+                .unwrap();
+            let handler = spec
+                .options
+                .iter()
+                .find(|o| o.option_id == option.option_id)
+                .unwrap()
+                .handler;
+            assert!(!handler(&mut run.run_state).finished);
+        }
+        assert_eq!(usize::from(run.run_state.event_state.page), trail.len());
+        assert!(run.run_state.event_state.scratch.is_empty());
+    }
     if let Some(after) = profile["after"].as_str() {
         let infos = run_wire::event_option_infos(run);
         let slot = infos
@@ -257,6 +351,7 @@ fn event_declared_pages_match_the_pinned_registry_and_templates() {
                         .as_object()
                         .unwrap()
                         .keys()
+                        .filter(|k| *k != "TitleRarity")
                         .map(String::as_str)
                         .collect(),
                     "{key}"
@@ -329,9 +424,18 @@ fn event_model_smoke_all_heroes_match_exact_native_pages() {
             let raw = declared_frame(&original, page, profile);
             let obs = observation::sanitize_live(&raw, Context::Event)
                 .unwrap_or_else(|e| panic!("{hero:?} {page}: {}", e.message));
-            let mut rebuilt = engine::reconstruct(&obs).unwrap();
+            let mut rebuilt =
+                engine::reconstruct(&obs).unwrap_or_else(|e| panic!("{page}: {}", e.message));
             let (rows, actions) = engine::checked_actions(&obs, &rebuilt)
                 .unwrap_or_else(|e| panic!("{hero:?} {page}: {}", e.message));
+            assert_eq!(rows, run_wire::available_actions(&original), "{page}");
+            for action in &actions {
+                let item = &action["action"];
+                let button = &raw["event_options"][item["offer_index"].as_u64().unwrap() as usize];
+                assert_eq!(item["id"], button["key"]);
+                assert_eq!(item["instance_id"], button["instance_id"]);
+                assert_eq!(button["enabled"], true);
+            }
             if actions.len() == 1 {
                 assert_eq!(
                     engine::advise(net, &obs).unwrap()["status"],
@@ -344,6 +448,8 @@ fn event_model_smoke_all_heroes_match_exact_native_pages() {
             let Next::Decision(expected) = Driver::new(0).peek(&mut original) else {
                 panic!("{id}");
             };
+
+            assert_eq!(found.actions, expected.actions);
             assert_eq!(found.classes, expected.classes);
             assert_eq!(found.members, expected.members);
             let live_row =
@@ -354,10 +460,21 @@ fn event_model_smoke_all_heroes_match_exact_native_pages() {
             let (want, _) = model::forward(net, &expected, &expected_row.clone().into()).unwrap();
             let (got, _) = model::forward(net, &found, &live_row.into()).unwrap();
             assert_eq!(got, want);
+            assert_eq!(
+                json!(crate::contract::rank(&found.classes, &found.members, &got).unwrap()),
+                json!(crate::contract::rank(&expected.classes, &expected.members, &want).unwrap())
+            );
             for seed in [411, 9031] {
                 let mut alternate = rebuilt.clone();
                 alternate.run_state.rng =
                     sts2_core::run_rng_set::RunRngSet::new_for(model::BUILD, seed);
+                // Keep the *public* roll unchanged across synthetic worlds.
+                // Tinker Time already holds the two displayed types in scratch.
+                if profile["rolled"] == true && profile["after"].is_null() {
+                    crate::live::event::bind_offer(&obs.board, &mut alternate, None, seed)
+                        .unwrap_or_else(|e| panic!("{page}: {}", e.message));
+                }
+                assert_eq!(engine::checked_actions(&obs, &alternate).unwrap().0, rows);
                 let fresh = engine::checked_decision(&obs, &mut alternate, &rows).unwrap();
                 let row =
                     model::policy_tokens(net, &fresh, &alternate, &mut TokCache::new()).unwrap();
@@ -394,4 +511,151 @@ fn event_model_smoke_all_heroes_match_exact_native_pages() {
             );
         }
     }
+}
+
+fn supported(raw: &Value) -> bool {
+    observation::sanitize_live(raw, Context::Event)
+        .and_then(|obs| {
+            let run = engine::reconstruct(&obs)?;
+            engine::checked_actions(&obs, &run)
+        })
+        .is_ok()
+}
+
+#[test]
+fn event_zen_weaver_price_boundaries_and_button_identity() {
+    let _scope = Scope::enter(model::BUILD);
+    let page = "ZEN_WEAVER.pages.INITIAL.description";
+    let profile = &crate::live::event::contracts()[page];
+    for gold in [124, 125, 249, 250, 251] {
+        let mut run = native_event(CharacterId::Ironclad, "ZEN_WEAVER");
+        run.run_state.gold = gold;
+        let mut raw = declared_frame(&run, page, profile);
+        if gold == 124 {
+            assert!(!supported(&raw));
+            continue;
+        }
+        assert_eq!(raw["event_options"][0]["enabled"], gold >= 250);
+        assert!(supported(&raw), "{gold}");
+        for label in ["Техника дыхания", "Breathing Techniques"] {
+            raw["event_options"][2]["name"] = json!(label);
+            let obs = observation::sanitize_live(&raw, Context::Event).unwrap();
+            let rebuilt = engine::reconstruct(&obs).unwrap();
+            let (rows, actions) = engine::checked_actions(&obs, &rebuilt).unwrap();
+            assert_eq!(rows, run_wire::available_actions(&run));
+            assert_eq!(actions.len(), if gold >= 250 { 3 } else { 2 });
+            assert!(actions.iter().any(|a| a["action"]["name"] == label
+                && a["action"]["instance_id"] == 100
+                && a["action"]["offer_index"] == 2));
+        }
+        for (index, field, value) in [
+            (0, "enabled", json!(gold < 250)),
+            (1, "slot", json!(2)),
+            (1, "instance_id", json!(100)),
+            (2, "terms", json!({"BreathingTechniquesCost":49})),
+            (1, "lethal", json!(true)),
+            (1, "key", json!("ZEN_WEAVER.pages.INITIAL.options.LOCKED")),
+        ] {
+            let mut bad = raw.clone();
+            bad["event_options"][index][field] = value;
+            assert!(!supported(&bad), "{gold} {field}");
+        }
+        raw["event_options"].as_array_mut().unwrap().pop();
+        assert!(!supported(&raw));
+    }
+}
+
+#[test]
+fn event_dynamic_offers_reject_corrupt_terms_and_history() {
+    let _scope = Scope::enter(model::BUILD);
+    for (id, term) in [
+        ("THE_FUTURE_OF_POTIONS", "TitleRarity"),
+        ("THE_FUTURE_OF_POTIONS", "Type"),
+        ("RANWID_THE_ELDER", "Potion"),
+        ("LUMINOUS_CHOIR", "Gold"),
+        ("SUNKEN_TREASURY", "SmallChestGold"),
+        ("TEA_MASTER", "EmberTeaDescription"),
+        ("RELIC_TRADER", "TopRelicNew"),
+        ("SLIPPERY_BRIDGE", "RandomCard"),
+    ] {
+        let page = format!("{id}.pages.INITIAL.description");
+        let run = native_event(CharacterId::Ironclad, id);
+        let mut raw = declared_frame(&run, &page, &crate::live::event::contracts()[&page]);
+        assert!(supported(&raw), "{id}");
+        let button = raw["event_options"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|r| !r["terms"][term].is_null())
+            .unwrap();
+        button["terms"][term] = if button["terms"][term].is_number() {
+            json!(9999)
+        } else {
+            json!("UNSEEN")
+        };
+        assert!(!supported(&raw), "{id} {term}");
+    }
+    for page in [
+        "ABYSSAL_BATHS.pages.LINGER2.description",
+        "TABLET_OF_TRUTH.pages.DECIPHER_2.description",
+        "TINKER_TIME.pages.CHOOSE_CARD_TYPE.description",
+    ] {
+        let profile = &crate::live::event::contracts()[page];
+        let mut run = native_event(CharacterId::Ironclad, page.split('.').next().unwrap());
+        advance(&mut run, profile);
+        let mut raw = declared_frame(&run, page, profile);
+        assert!(supported(&raw), "{page}");
+        raw["event_trail"][0] = json!("OTHER.title");
+        assert!(!supported(&raw));
+    }
+}
+
+#[test]
+fn event_wongos_public_stock_alone_changes_bargain_preview() {
+    let _scope = Scope::enter(model::BUILD);
+    let mut run = native_event(CharacterId::Ironclad, "WELCOME_TO_WONGOS");
+    let full = run_wire::event_option_infos_with(&run, true);
+    let visible = graft::resolve_relic_id(
+        full[1]["vars"]["RandomRelic"]
+            .as_str()
+            .unwrap()
+            .trim_end_matches(".title"),
+        model::BUILD,
+    )
+    .unwrap();
+    let state = &mut run.run_state;
+    state.relic_grab_bag_by_rarity.clear();
+    state.relic_grab_bag_fallback = vec![visible];
+    state.relic_grab_bag = vec![visible];
+    let limited = run_wire::event_option_infos_with(&run, true);
+    assert_eq!(full[1]["vars"], limited[1]["vars"]);
+    assert_ne!(full[0]["relics_gained"], limited[0]["relics_gained"]);
+    assert!(
+        crate::live::event::contracts()["WELCOME_TO_WONGOS.pages.INITIAL.description"].is_null()
+    );
+}
+
+#[test]
+fn event_locked_scriptorium_costs_and_duplicate_card_guard() {
+    let _scope = Scope::enter(model::BUILD);
+    let page = "WATERLOGGED_SCRIPTORIUM.pages.INITIAL.description";
+    for (gold, n) in [(54, 1), (55, 2), (98, 2), (99, 3)] {
+        let mut run = native_event(CharacterId::Ironclad, "WATERLOGGED_SCRIPTORIUM");
+        run.run_state.gold = gold;
+        let mut raw = declared_frame(&run, page, &crate::live::event::contracts()[page]);
+        let obs = observation::sanitize_live(&raw, Context::Event).unwrap();
+        let rebuilt = engine::reconstruct(&obs).unwrap();
+        let (rows, actions) = engine::checked_actions(&obs, &rebuilt).unwrap();
+        assert_eq!(rows, run_wire::available_actions(&run));
+        assert_eq!(actions.len(), n);
+        if gold < 99 {
+            raw["event_options"][0]["terms"]["PricklySpongeGold"] = json!(98);
+            assert!(!supported(&raw));
+        }
+    }
+    let page = "SLIPPERY_BRIDGE.pages.INITIAL.description";
+    let mut run = native_event(CharacterId::Ironclad, "SLIPPERY_BRIDGE");
+    run.run_state.master_deck.extend_from_within(..);
+    let raw = declared_frame(&run, page, &crate::live::event::contracts()[page]);
+    assert!(!supported(&raw));
 }
