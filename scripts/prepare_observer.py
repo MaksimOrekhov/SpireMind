@@ -76,6 +76,12 @@ def prepare(output, native_current, hud=False):
             subprocess.run(["git", "apply", str(patch)], cwd=source, env=env, check=True)
             for name in ("SpireMindHud.cs", "SpireMindHudProtocol.cs", "SpireMindShop.cs", "SpireMindRest.cs", "SpireMindEvent.cs", "SpireMindCombatChoice.cs", "SpireMindRunOffers.cs"):
                 (mod / name).write_bytes((ROOT / "patches" / name).read_bytes())
+            # HUD startup returns before the normal upstream patch registrations.
+            # A matching hook in Initialize() alone leaves FromHand unattributed.
+            main = (mod / "MainFile.cs").read_text(encoding="utf-8")
+            hud_init = main.split("private static void InitializeSpireMindHud()", 1)[-1].split("\n    }", 1)[0]
+            if hud_init.count("ApplyPatch(typeof(CardSelectContextPatch));") != 1:
+                raise ValueError("HUD requires exactly one card selection context observer")
             event_contracts = (ROOT / "patches/event-contracts.json").read_text(encoding="utf-8")
             (mod / "SpireMindEventContracts.cs").write_text(
                 'namespace SpireMentor;\ninternal static class SpireMindEventContracts\n'
