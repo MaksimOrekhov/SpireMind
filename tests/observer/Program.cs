@@ -206,6 +206,13 @@ restState["rest_can_leave"] = true;
 Check(SpireMindCurrent.RestKey("rest_site", restState) != restKey, "proceed changes the campfire position");
 Check(SpireMindCurrent.ScreenKey("rest_upgrade", restKey, new()) is null, "closed upgrade grid cannot confirm");
 var combatChoiceScreen = new Dictionary<string, object> { ["cards"] = new[] { 12, 16 }, ["current"] = new { Energy = 1 } };
+bool Mittens(string source = "TOASTY_MITTENS", string kind = "relic", string prompt = "TO_EXHAUST",
+    int min = 1, int max = 1, bool cancel = false) =>
+    SpireMindCurrent.MittensPrompt("FromHand", "TO_EXHAUST", source, kind, false, prompt, min, max, cancel);
+Check(Mittens() && !Mittens("BURNING_PACT") && !Mittens(kind: "card") && !Mittens(prompt: "TO_DISCARD")
+    && !Mittens(min: 0) && !Mittens(max: 2) && !Mittens(cancel: true), "Mittens needs its own mandatory exhaust prompt");
+Check(SpireMindCurrent.CombatChoiceKey(0, combatChoiceScreen, "first") !=
+    SpireMindCurrent.CombatChoiceKey(0, combatChoiceScreen, "second"), "turn-start board changes retire the pick");
 string combatChoiceKey = SpireMindCurrent.CombatChoiceKey(100, combatChoiceScreen);
 Check(SpireMindCurrent.ScreenKey("combat_choice", combatChoiceKey, combatChoiceScreen) == combatChoiceKey,
     "combat choice confirms only the witnessed position");

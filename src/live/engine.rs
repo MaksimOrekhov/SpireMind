@@ -137,7 +137,10 @@ fn enemy_detail(b: &Value, target: Option<u64>) -> Value {
     })
 }
 
-fn screen_actions(obs: &Observation, rm: &RunManager) -> Result<BTreeMap<Action, Value>> {
+pub(super) fn screen_actions(
+    obs: &Observation,
+    rm: &RunManager,
+) -> Result<BTreeMap<Action, Value>> {
     let b = &obs.board;
     let mut actions = BTreeMap::new();
     match obs.context {

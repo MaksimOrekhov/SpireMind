@@ -95,10 +95,17 @@ internal static class SpireMindCurrent
             Run = run,
         })));
 
-    internal static string CombatChoiceKey(long before, Dictionary<string, object> state) =>
+    internal static bool MittensPrompt(string? method, string? prompt, string? source, string? kind,
+        bool? cancelable, string activePrompt, int min, int max, bool activeCancelable) =>
+        method == "FromHand" && prompt == "TO_EXHAUST" && source == "TOASTY_MITTENS" &&
+        kind == "relic" && cancelable == false && activePrompt == prompt &&
+        min == 1 && max == 1 && !activeCancelable;
+
+    internal static string CombatChoiceKey(long before, Dictionary<string, object> state, string? turnStart = null) =>
         Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
         {
             Before = before,
+            TurnStart = turnStart,
             Cards = state["cards"],
             Current = state["current"],
             Selected = state.GetValueOrDefault("selected"),
