@@ -1,8 +1,207 @@
 {
+  "ABYSSAL_BATHS.pages.IMMERSE.description": {
+    "trail": [
+      "ABYSSAL_BATHS.pages.INITIAL.options.IMMERSE"
+    ],
+    "options": {
+      "ABYSSAL_BATHS.pages.ALL.options.LINGER": {
+        "Damage": "int",
+        "MaxHp": "int"
+      },
+      "ABYSSAL_BATHS.pages.ALL.options.EXIT_BATHS": {}
+    }
+  },
+  "ABYSSAL_BATHS.pages.INITIAL.description": {
+    "options": {
+      "ABYSSAL_BATHS.pages.INITIAL.options.IMMERSE": {
+        "Damage": "int",
+        "MaxHp": "int"
+      },
+      "ABYSSAL_BATHS.pages.INITIAL.options.ABSTAIN": {
+        "Heal": "int"
+      }
+    }
+  },
+  "ABYSSAL_BATHS.pages.LINGER1.description": {
+    "trail": [
+      "ABYSSAL_BATHS.pages.INITIAL.options.IMMERSE",
+      "ABYSSAL_BATHS.pages.ALL.options.LINGER"
+    ],
+    "options": {
+      "ABYSSAL_BATHS.pages.ALL.options.LINGER": {
+        "Damage": "int",
+        "MaxHp": "int"
+      },
+      "ABYSSAL_BATHS.pages.ALL.options.EXIT_BATHS": {}
+    }
+  },
+  "ABYSSAL_BATHS.pages.LINGER2.description": {
+    "trail": [
+      "ABYSSAL_BATHS.pages.INITIAL.options.IMMERSE",
+      "ABYSSAL_BATHS.pages.ALL.options.LINGER",
+      "ABYSSAL_BATHS.pages.ALL.options.LINGER"
+    ],
+    "options": {
+      "ABYSSAL_BATHS.pages.ALL.options.LINGER": {
+        "Damage": "int",
+        "MaxHp": "int"
+      },
+      "ABYSSAL_BATHS.pages.ALL.options.EXIT_BATHS": {}
+    }
+  },
+  "ABYSSAL_BATHS.pages.LINGER3.description": {
+    "trail": [
+      "ABYSSAL_BATHS.pages.INITIAL.options.IMMERSE",
+      "ABYSSAL_BATHS.pages.ALL.options.LINGER",
+      "ABYSSAL_BATHS.pages.ALL.options.LINGER",
+      "ABYSSAL_BATHS.pages.ALL.options.LINGER"
+    ],
+    "options": {
+      "ABYSSAL_BATHS.pages.ALL.options.LINGER": {
+        "Damage": "int",
+        "MaxHp": "int"
+      },
+      "ABYSSAL_BATHS.pages.ALL.options.EXIT_BATHS": {}
+    }
+  },
+  "ABYSSAL_BATHS.pages.LINGER4.description": {
+    "trail": [
+      "ABYSSAL_BATHS.pages.INITIAL.options.IMMERSE",
+      "ABYSSAL_BATHS.pages.ALL.options.LINGER",
+      "ABYSSAL_BATHS.pages.ALL.options.LINGER",
+      "ABYSSAL_BATHS.pages.ALL.options.LINGER",
+      "ABYSSAL_BATHS.pages.ALL.options.LINGER"
+    ],
+    "options": {
+      "ABYSSAL_BATHS.pages.ALL.options.LINGER": {
+        "Damage": "int",
+        "MaxHp": "int"
+      },
+      "ABYSSAL_BATHS.pages.ALL.options.EXIT_BATHS": {}
+    }
+  },
+  "ABYSSAL_BATHS.pages.LINGER5.description": {
+    "trail": [
+      "ABYSSAL_BATHS.pages.INITIAL.options.IMMERSE",
+      "ABYSSAL_BATHS.pages.ALL.options.LINGER",
+      "ABYSSAL_BATHS.pages.ALL.options.LINGER",
+      "ABYSSAL_BATHS.pages.ALL.options.LINGER",
+      "ABYSSAL_BATHS.pages.ALL.options.LINGER",
+      "ABYSSAL_BATHS.pages.ALL.options.LINGER"
+    ],
+    "options": {
+      "ABYSSAL_BATHS.pages.ALL.options.LINGER": {
+        "Damage": "int",
+        "MaxHp": "int"
+      },
+      "ABYSSAL_BATHS.pages.ALL.options.EXIT_BATHS": {}
+    }
+  },
+  "ABYSSAL_BATHS.pages.LINGER6.description": {
+    "trail": [
+      "ABYSSAL_BATHS.pages.INITIAL.options.IMMERSE",
+      "ABYSSAL_BATHS.pages.ALL.options.LINGER",
+      "ABYSSAL_BATHS.pages.ALL.options.LINGER",
+      "ABYSSAL_BATHS.pages.ALL.options.LINGER",
+      "ABYSSAL_BATHS.pages.ALL.options.LINGER",
+      "ABYSSAL_BATHS.pages.ALL.options.LINGER",
+      "ABYSSAL_BATHS.pages.ALL.options.LINGER"
+    ],
+    "options": {
+      "ABYSSAL_BATHS.pages.ALL.options.LINGER": {
+        "Damage": "int",
+        "MaxHp": "int"
+      },
+      "ABYSSAL_BATHS.pages.ALL.options.EXIT_BATHS": {}
+    }
+  },
+  "ABYSSAL_BATHS.pages.LINGER7.description": {
+    "trail": [
+      "ABYSSAL_BATHS.pages.INITIAL.options.IMMERSE",
+      "ABYSSAL_BATHS.pages.ALL.options.LINGER",
+      "ABYSSAL_BATHS.pages.ALL.options.LINGER",
+      "ABYSSAL_BATHS.pages.ALL.options.LINGER",
+      "ABYSSAL_BATHS.pages.ALL.options.LINGER",
+      "ABYSSAL_BATHS.pages.ALL.options.LINGER",
+      "ABYSSAL_BATHS.pages.ALL.options.LINGER",
+      "ABYSSAL_BATHS.pages.ALL.options.LINGER"
+    ],
+    "options": {
+      "ABYSSAL_BATHS.pages.ALL.options.LINGER": {
+        "Damage": "int",
+        "MaxHp": "int"
+      },
+      "ABYSSAL_BATHS.pages.ALL.options.EXIT_BATHS": {}
+    }
+  },
+  "ABYSSAL_BATHS.pages.LINGER8.description": {
+    "trail": [
+      "ABYSSAL_BATHS.pages.INITIAL.options.IMMERSE",
+      "ABYSSAL_BATHS.pages.ALL.options.LINGER",
+      "ABYSSAL_BATHS.pages.ALL.options.LINGER",
+      "ABYSSAL_BATHS.pages.ALL.options.LINGER",
+      "ABYSSAL_BATHS.pages.ALL.options.LINGER",
+      "ABYSSAL_BATHS.pages.ALL.options.LINGER",
+      "ABYSSAL_BATHS.pages.ALL.options.LINGER",
+      "ABYSSAL_BATHS.pages.ALL.options.LINGER",
+      "ABYSSAL_BATHS.pages.ALL.options.LINGER"
+    ],
+    "options": {
+      "ABYSSAL_BATHS.pages.ALL.options.LINGER": {
+        "Damage": "int",
+        "MaxHp": "int"
+      },
+      "ABYSSAL_BATHS.pages.ALL.options.EXIT_BATHS": {}
+    }
+  },
+  "ABYSSAL_BATHS.pages.LINGER9.description": {
+    "trail": [
+      "ABYSSAL_BATHS.pages.INITIAL.options.IMMERSE",
+      "ABYSSAL_BATHS.pages.ALL.options.LINGER",
+      "ABYSSAL_BATHS.pages.ALL.options.LINGER",
+      "ABYSSAL_BATHS.pages.ALL.options.LINGER",
+      "ABYSSAL_BATHS.pages.ALL.options.LINGER",
+      "ABYSSAL_BATHS.pages.ALL.options.LINGER",
+      "ABYSSAL_BATHS.pages.ALL.options.LINGER",
+      "ABYSSAL_BATHS.pages.ALL.options.LINGER",
+      "ABYSSAL_BATHS.pages.ALL.options.LINGER",
+      "ABYSSAL_BATHS.pages.ALL.options.LINGER"
+    ],
+    "options": {
+      "ABYSSAL_BATHS.pages.ALL.options.LINGER": {
+        "Damage": "int",
+        "MaxHp": "int"
+      },
+      "ABYSSAL_BATHS.pages.ALL.options.EXIT_BATHS": {}
+    }
+  },
+  "AMALGAMATOR.pages.INITIAL.description": {
+    "options": {
+      "AMALGAMATOR.pages.INITIAL.options.COMBINE_STRIKES": {
+        "Card1": "cards:ULTIMATE_STRIKE"
+      },
+      "AMALGAMATOR.pages.INITIAL.options.COMBINE_DEFENDS": {
+        "Card2": "cards:ULTIMATE_DEFEND"
+      }
+    }
+  },
   "AROMA_OF_CHAOS.pages.INITIAL.description": {
     "options": {
       "AROMA_OF_CHAOS.pages.INITIAL.options.LET_GO": {},
       "AROMA_OF_CHAOS.pages.INITIAL.options.MAINTAIN_CONTROL": {}
+    }
+  },
+  "BATTLEWORN_DUMMY.pages.INITIAL.description": {
+    "options": {
+      "BATTLEWORN_DUMMY.pages.INITIAL.options.SETTING_1": {
+        "Setting1Hp": "int"
+      },
+      "BATTLEWORN_DUMMY.pages.INITIAL.options.SETTING_2": {
+        "Setting2Hp": "int"
+      },
+      "BATTLEWORN_DUMMY.pages.INITIAL.options.SETTING_3": {
+        "Setting3Hp": "int"
+      }
     }
   },
   "BRAIN_LEECH.pages.INITIAL.description": {
@@ -16,6 +215,16 @@
       }
     }
   },
+  "BUGSLAYER.pages.INITIAL.description": {
+    "options": {
+      "BUGSLAYER.pages.INITIAL.options.EXTERMINATION": {
+        "Card1": "cards:EXTERMINATE"
+      },
+      "BUGSLAYER.pages.INITIAL.options.SQUASH": {
+        "Card2": "cards:SQUASH"
+      }
+    }
+  },
   "BYRDONIS_NEST.pages.INITIAL.description": {
     "options": {
       "BYRDONIS_NEST.pages.INITIAL.options.EAT": {
@@ -23,6 +232,78 @@
       },
       "BYRDONIS_NEST.pages.INITIAL.options.TAKE": {
         "Card": "BYRDONIS_EGG"
+      }
+    }
+  },
+  "COLORFUL_PHILOSOPHERS.pages.INITIAL.description": {
+    "options": {
+      "COLORFUL_PHILOSOPHERS.pages.INITIAL.options.NECROBINDER": {
+        "Cards": "int"
+      },
+      "COLORFUL_PHILOSOPHERS.pages.INITIAL.options.REGENT": {
+        "Cards": "int"
+      },
+      "COLORFUL_PHILOSOPHERS.pages.INITIAL.options.DEFECT": {
+        "Cards": "int"
+      },
+      "COLORFUL_PHILOSOPHERS.pages.INITIAL.options.IRONCLAD": {
+        "Cards": "int"
+      },
+      "COLORFUL_PHILOSOPHERS.pages.INITIAL.options.SILENT": {
+        "Cards": "int"
+      }
+    },
+    "rolled": true
+  },
+  "COLOSSAL_FLOWER.pages.INITIAL.description": {
+    "options": {
+      "COLOSSAL_FLOWER.pages.INITIAL.options.EXTRACT_CURRENT_PRIZE_1": {
+        "Prize1": "int"
+      },
+      "COLOSSAL_FLOWER.pages.INITIAL.options.REACH_DEEPER_1": {}
+    }
+  },
+  "CRYSTAL_SPHERE.pages.INITIAL.description": {
+    "options": {
+      "CRYSTAL_SPHERE.pages.INITIAL.options.UNCOVER_FUTURE": {
+        "UncoverFutureCost": "int",
+        "UncoverFutureProphesizeCount": "int"
+      },
+      "CRYSTAL_SPHERE.pages.INITIAL.options.PAYMENT_PLAN": {
+        "CurseTitle": "cards:DEBT",
+        "PaymentPlanCount": "int"
+      }
+    },
+    "rolled": true
+  },
+  "DENSE_VEGETATION.pages.INITIAL.description": {
+    "options": {
+      "DENSE_VEGETATION.pages.INITIAL.options.TRUDGE_ON": {
+        "Gold": "int",
+        "HpLoss": "int"
+      },
+      "DENSE_VEGETATION.pages.INITIAL.options.REST": {
+        "Heal": "int"
+      }
+    },
+    "rolled": true
+  },
+  "DENSE_VEGETATION.pages.REST.description": {
+    "trail": [
+      "DENSE_VEGETATION.pages.INITIAL.options.REST"
+    ],
+    "options": {
+      "DENSE_VEGETATION.pages.REST.options.FIGHT": {}
+    }
+  },
+  "DOLL_ROOM.pages.INITIAL.description": {
+    "options": {
+      "DOLL_ROOM.pages.INITIAL.options.RANDOM": {},
+      "DOLL_ROOM.pages.INITIAL.options.TAKE_SOME_TIME": {
+        "TakeTimeHpLoss": "int"
+      },
+      "DOLL_ROOM.pages.INITIAL.options.EXAMINE": {
+        "ExamineHpLoss": "int"
       }
     }
   },
@@ -45,6 +326,61 @@
       }
     }
   },
+  "ENDLESS_CONVEYOR.pages.INITIAL.description": {
+    "options": {
+      "ENDLESS_CONVEYOR.pages.ALL.options.CAVIAR": {
+        "CaviarMaxHp": "int",
+        "Gold": "int"
+      },
+      "ENDLESS_CONVEYOR.pages.ALL.options.CLAM_ROLL": {
+        "ClamRollHeal": "int",
+        "Gold": "int"
+      },
+      "ENDLESS_CONVEYOR.pages.ALL.options.FRIED_EEL": {
+        "Gold": "int"
+      },
+      "ENDLESS_CONVEYOR.pages.ALL.options.GOLDEN_FYSH": {
+        "GoldenFyshGold": "int"
+      },
+      "ENDLESS_CONVEYOR.pages.ALL.options.JELLY_LIVER": {
+        "Gold": "int"
+      },
+      "ENDLESS_CONVEYOR.pages.ALL.options.LOCKED": {},
+      "ENDLESS_CONVEYOR.pages.ALL.options.SEAPUNK_SALAD": {
+        "Gold": "int"
+      },
+      "ENDLESS_CONVEYOR.pages.ALL.options.SPICY_SNAPPY": {
+        "Gold": "int"
+      },
+      "ENDLESS_CONVEYOR.pages.ALL.options.SUSPICIOUS_CONDIMENT": {
+        "Gold": "int"
+      },
+      "ENDLESS_CONVEYOR.pages.INITIAL.options.OBSERVE_CHEF": {}
+    }
+  },
+  "FIELD_OF_MAN_SIZED_HOLES.pages.INITIAL.description": {
+    "options": {
+      "FIELD_OF_MAN_SIZED_HOLES.pages.INITIAL.options.RESIST": {
+        "Cards": "int",
+        "ResistCurse": "cards:NORMALITY"
+      },
+      "FIELD_OF_MAN_SIZED_HOLES.pages.INITIAL.options.ENTER_YOUR_HOLE": {
+        "Enchantment": "enchantments:PERFECT_FIT"
+      }
+    }
+  },
+  "GRAVE_OF_THE_FORGOTTEN.pages.INITIAL.description": {
+    "options": {
+      "GRAVE_OF_THE_FORGOTTEN.pages.INITIAL.options.CONFRONT": {
+        "Curse": "cards:DECAY",
+        "Enchantment": "enchantments:SOULS_POWER"
+      },
+      "GRAVE_OF_THE_FORGOTTEN.pages.INITIAL.options.CONFRONT_LOCKED": {},
+      "GRAVE_OF_THE_FORGOTTEN.pages.INITIAL.options.ACCEPT": {
+        "Relic": "relics:FORGOTTEN_SOUL"
+      }
+    }
+  },
   "HUNGRY_FOR_MUSHROOMS.pages.INITIAL.description": {
     "options": {
       "HUNGRY_FOR_MUSHROOMS.pages.INITIAL.options.BIG_MUSHROOM": {},
@@ -55,6 +391,52 @@
     "options": {
       "INFESTED_AUTOMATON.pages.INITIAL.options.STUDY": {},
       "INFESTED_AUTOMATON.pages.INITIAL.options.TOUCH_CORE": {}
+    }
+  },
+  "JUNGLE_MAZE_ADVENTURE.pages.INITIAL.description": {
+    "options": {
+      "JUNGLE_MAZE_ADVENTURE.pages.INITIAL.options.SOLO_QUEST": {
+        "SoloGold": "int",
+        "SoloHp": "int"
+      },
+      "JUNGLE_MAZE_ADVENTURE.pages.INITIAL.options.JOIN_FORCES": {
+        "JoinForcesGold": "int"
+      }
+    },
+    "rolled": true
+  },
+  "LOST_WISP.pages.INITIAL.description": {
+    "options": {
+      "LOST_WISP.pages.INITIAL.options.CLAIM": {
+        "Curse": "cards:DECAY",
+        "Relic": "relics:LOST_WISP"
+      },
+      "LOST_WISP.pages.INITIAL.options.SEARCH": {
+        "Gold": "int"
+      }
+    },
+    "rolled": true
+  },
+  "LUMINOUS_CHOIR.pages.INITIAL.description": {
+    "options": {
+      "LUMINOUS_CHOIR.pages.INITIAL.options.REACH_INTO_THE_FLESH": {},
+      "LUMINOUS_CHOIR.pages.INITIAL.options.OFFER_TRIBUTE": {
+        "Gold": "int"
+      },
+      "LUMINOUS_CHOIR.pages.INITIAL.options.OFFER_TRIBUTE_LOCKED": {
+        "Gold": "int"
+      }
+    },
+    "rolled": true
+  },
+  "MORPHIC_GROVE.pages.INITIAL.description": {
+    "options": {
+      "MORPHIC_GROVE.pages.INITIAL.options.GROUP": {
+        "IsMultiplayer": "solo"
+      },
+      "MORPHIC_GROVE.pages.INITIAL.options.LONER": {
+        "MaxHp": "int"
+      }
     }
   },
   "POTION_COURIER.pages.INITIAL.description": {
@@ -71,17 +453,118 @@
       "PUNCH_OFF.pages.INITIAL.options.NAB": {}
     }
   },
+  "PUNCH_OFF.pages.I_CAN_TAKE_THEM.description": {
+    "options": {
+      "PUNCH_OFF.pages.I_CAN_TAKE_THEM.options.FIGHT": {}
+    },
+    "after": "PUNCH_OFF.pages.INITIAL.options.I_CAN_TAKE_THEM"
+  },
+  "RANWID_THE_ELDER.pages.INITIAL.description": {
+    "options": {
+      "RANWID_THE_ELDER.pages.INITIAL.options.POTION": {
+        "Potion": "potion"
+      },
+      "RANWID_THE_ELDER.pages.INITIAL.options.GOLD": {
+        "Gold": "int"
+      },
+      "RANWID_THE_ELDER.pages.INITIAL.options.RELIC": {
+        "Relic": "relic"
+      }
+    },
+    "rolled": true
+  },
   "REFLECTIONS.pages.INITIAL.description": {
     "options": {
       "REFLECTIONS.pages.INITIAL.options.SHATTER": {},
       "REFLECTIONS.pages.INITIAL.options.TOUCH_A_MIRROR": {}
     }
   },
+  "RELIC_TRADER.pages.INITIAL.description": {
+    "options": {
+      "RELIC_TRADER.pages.INITIAL.options.BOTTOM": {
+        "BottomRelicNew": "offer_relic",
+        "BottomRelicOwned": "relic"
+      },
+      "RELIC_TRADER.pages.INITIAL.options.MIDDLE": {
+        "MiddleRelicNew": "offer_relic",
+        "MiddleRelicOwned": "relic"
+      },
+      "RELIC_TRADER.pages.INITIAL.options.TOP": {
+        "TopRelicNew": "offer_relic",
+        "TopRelicOwned": "relic"
+      }
+    },
+    "rolled": true
+  },
   "ROOM_FULL_OF_CHEESE.pages.INITIAL.description": {
     "options": {
       "ROOM_FULL_OF_CHEESE.pages.INITIAL.options.GORGE": {},
       "ROOM_FULL_OF_CHEESE.pages.INITIAL.options.SEARCH": {
         "Damage": "int"
+      }
+    }
+  },
+  "ROUND_TEA_PARTY.pages.INITIAL.description": {
+    "options": {
+      "ROUND_TEA_PARTY.pages.INITIAL.options.ENJOY_TEA": {
+        "Relic": "relics:ROYAL_POISON"
+      },
+      "ROUND_TEA_PARTY.pages.INITIAL.options.PICK_FIGHT": {
+        "Damage": "int"
+      }
+    }
+  },
+  "ROUND_TEA_PARTY.pages.PICK_FIGHT.description": {
+    "after": "ROUND_TEA_PARTY.pages.INITIAL.options.PICK_FIGHT",
+    "options": {
+      "ROUND_TEA_PARTY.pages.PICK_FIGHT.options.CONTINUE_FIGHT": {}
+    }
+  },
+  "SAPPHIRE_SEED.pages.INITIAL.description": {
+    "options": {
+      "SAPPHIRE_SEED.pages.INITIAL.options.EAT": {
+        "Heal": "int"
+      },
+      "SAPPHIRE_SEED.pages.INITIAL.options.PLANT": {
+        "Enchantment": "enchantments:SOWN"
+      }
+    }
+  },
+  "SELF_HELP_BOOK.pages.INITIAL.description": {
+    "options": {
+      "SELF_HELP_BOOK.pages.INITIAL.options.READ_THE_BACK": {
+        "Enchantment1": "enchantments:SHARP",
+        "Enchantment1Amount": "int"
+      },
+      "SELF_HELP_BOOK.pages.INITIAL.options.READ_THE_BACK_LOCKED": {},
+      "SELF_HELP_BOOK.pages.INITIAL.options.READ_PASSAGE": {
+        "Enchantment2": "enchantments:NIMBLE",
+        "Enchantment2Amount": "int"
+      },
+      "SELF_HELP_BOOK.pages.INITIAL.options.READ_PASSAGE_LOCKED": {},
+      "SELF_HELP_BOOK.pages.INITIAL.options.READ_ENTIRE_BOOK": {
+        "Enchantment3": "enchantments:SWIFT",
+        "Enchantment3Amount": "int"
+      },
+      "SELF_HELP_BOOK.pages.INITIAL.options.READ_ENTIRE_BOOK_LOCKED": {}
+    }
+  },
+  "SLIPPERY_BRIDGE.pages.INITIAL.description": {
+    "options": {
+      "SLIPPERY_BRIDGE.pages.INITIAL.options.HOLD_ON_0": {
+        "HpLoss": "int"
+      },
+      "SLIPPERY_BRIDGE.pages.INITIAL.options.OVERCOME": {
+        "RandomCard": "unique_card"
+      }
+    },
+    "rolled": true
+  },
+  "SPIRALING_WHIRLPOOL.pages.INITIAL.description": {
+    "options": {
+      "SPIRALING_WHIRLPOOL.pages.INITIAL.options.OBSERVE": {},
+      "SPIRALING_WHIRLPOOL.pages.INITIAL.options.DRINK": {
+        "Heal": "int"
       }
     }
   },
@@ -95,6 +578,144 @@
       }
     }
   },
+  "STONE_OF_ALL_TIME.pages.INITIAL.description": {
+    "options": {
+      "STONE_OF_ALL_TIME.pages.INITIAL.options.LIFT": {
+        "DrinkMaxHpGain": "int",
+        "DrinkRandomPotion": "potion"
+      },
+      "STONE_OF_ALL_TIME.pages.INITIAL.options.PUSH": {
+        "PushHpLoss": "int",
+        "PushVigorousAmount": "int"
+      },
+      "STONE_OF_ALL_TIME.pages.INITIAL.options.PUSH_LOCKED": {}
+    },
+    "rolled": true
+  },
+  "SUNKEN_STATUE.pages.INITIAL.description": {
+    "options": {
+      "SUNKEN_STATUE.pages.INITIAL.options.GRAB_SWORD": {
+        "Relic": "relics:SWORD_OF_STONE"
+      },
+      "SUNKEN_STATUE.pages.INITIAL.options.DIVE_INTO_WATER": {
+        "Gold": "int",
+        "HpLoss": "int"
+      }
+    },
+    "rolled": true
+  },
+  "SUNKEN_TREASURY.pages.INITIAL.description": {
+    "options": {
+      "SUNKEN_TREASURY.pages.INITIAL.options.FIRST_CHEST": {
+        "SmallChestGold": "int"
+      },
+      "SUNKEN_TREASURY.pages.INITIAL.options.SECOND_CHEST": {
+        "LargeChestGold": "int"
+      }
+    },
+    "rolled": true
+  },
+  "SYMBIOTE.pages.INITIAL.description": {
+    "options": {
+      "SYMBIOTE.pages.INITIAL.options.APPROACH": {
+        "Enchantment": "enchantments:CORRUPTED"
+      },
+      "SYMBIOTE.pages.INITIAL.options.APPROACH_LOCKED": {},
+      "SYMBIOTE.pages.INITIAL.options.KILL_WITH_FIRE": {}
+    }
+  },
+  "TABLET_OF_TRUTH.pages.DECIPHER_1.description": {
+    "trail": [
+      "TABLET_OF_TRUTH.pages.INITIAL.options.DECIPHER_1"
+    ],
+    "options": {
+      "TABLET_OF_TRUTH.pages.DECIPHER_1.options.DECIPHER": {
+        "DecipherMaxHpLoss": "int"
+      },
+      "TABLET_OF_TRUTH.pages.DECIPHER.options.GIVE_UP": {}
+    }
+  },
+  "TABLET_OF_TRUTH.pages.DECIPHER_2.description": {
+    "trail": [
+      "TABLET_OF_TRUTH.pages.INITIAL.options.DECIPHER_1",
+      "TABLET_OF_TRUTH.pages.DECIPHER_1.options.DECIPHER"
+    ],
+    "options": {
+      "TABLET_OF_TRUTH.pages.DECIPHER_2.options.DECIPHER": {
+        "DecipherMaxHpLoss": "int"
+      },
+      "TABLET_OF_TRUTH.pages.DECIPHER.options.GIVE_UP": {}
+    }
+  },
+  "TABLET_OF_TRUTH.pages.DECIPHER_3.description": {
+    "trail": [
+      "TABLET_OF_TRUTH.pages.INITIAL.options.DECIPHER_1",
+      "TABLET_OF_TRUTH.pages.DECIPHER_1.options.DECIPHER",
+      "TABLET_OF_TRUTH.pages.DECIPHER_2.options.DECIPHER"
+    ],
+    "options": {
+      "TABLET_OF_TRUTH.pages.DECIPHER_3.options.DECIPHER": {
+        "DecipherMaxHpLoss": "int"
+      },
+      "TABLET_OF_TRUTH.pages.DECIPHER.options.GIVE_UP": {}
+    }
+  },
+  "TABLET_OF_TRUTH.pages.DECIPHER_4.description": {
+    "trail": [
+      "TABLET_OF_TRUTH.pages.INITIAL.options.DECIPHER_1",
+      "TABLET_OF_TRUTH.pages.DECIPHER_1.options.DECIPHER",
+      "TABLET_OF_TRUTH.pages.DECIPHER_2.options.DECIPHER",
+      "TABLET_OF_TRUTH.pages.DECIPHER_3.options.DECIPHER"
+    ],
+    "options": {
+      "TABLET_OF_TRUTH.pages.DECIPHER_4.options.DECIPHER": {
+        "DecipherMaxHpLoss": "int"
+      },
+      "TABLET_OF_TRUTH.pages.DECIPHER.options.GIVE_UP": {}
+    }
+  },
+  "TABLET_OF_TRUTH.pages.INITIAL.description": {
+    "options": {
+      "TABLET_OF_TRUTH.pages.INITIAL.options.DECIPHER_1": {
+        "DecipherMaxHpLoss": "int"
+      },
+      "TABLET_OF_TRUTH.pages.INITIAL.options.SMASH": {
+        "SmashHPGain": "int"
+      }
+    }
+  },
+  "TEA_MASTER.pages.INITIAL.description": {
+    "options": {
+      "TEA_MASTER.pages.INITIAL.options.BONE_TEA": {
+        "BoneTeaCost": "int",
+        "BoneTeaDescription": "tea:BONE_TEA"
+      },
+      "TEA_MASTER.pages.INITIAL.options.BONE_TEA_LOCKED": {
+        "BoneTeaCost": "int"
+      },
+      "TEA_MASTER.pages.INITIAL.options.EMBER_TEA": {
+        "EmberTeaCost": "int",
+        "EmberTeaDescription": "tea:EMBER_TEA"
+      },
+      "TEA_MASTER.pages.INITIAL.options.EMBER_TEA_LOCKED": {
+        "EmberTeaCost": "int"
+      },
+      "TEA_MASTER.pages.INITIAL.options.TEA_OF_DISCOURTESY": {
+        "TeaOfDiscourtesyDescription": "tea:TEA_OF_DISCOURTESY"
+      }
+    }
+  },
+  "THE_FUTURE_OF_POTIONS.pages.INITIAL.description": {
+    "options": {
+      "THE_FUTURE_OF_POTIONS.pages.INITIAL.options.POTION": {
+        "Potion": "potion",
+        "Rarity": "card_rarity",
+        "Type": "card_type",
+        "TitleRarity": "potion_rarity"
+      }
+    },
+    "rolled": true
+  },
   "THE_LANTERN_KEY.pages.INITIAL.description": {
     "options": {
       "THE_LANTERN_KEY.pages.INITIAL.options.KEEP_THE_KEY": {},
@@ -103,12 +724,44 @@
       }
     }
   },
+  "THE_LANTERN_KEY.pages.KEEP_THE_KEY.description": {
+    "options": {
+      "THE_LANTERN_KEY.pages.KEEP_THE_KEY.options.FIGHT": {}
+    },
+    "after": "THE_LANTERN_KEY.pages.INITIAL.options.KEEP_THE_KEY"
+  },
   "THE_LEGENDS_WERE_TRUE.pages.INITIAL.description": {
     "options": {
       "THE_LEGENDS_WERE_TRUE.pages.INITIAL.options.NAB_THE_MAP": {},
       "THE_LEGENDS_WERE_TRUE.pages.INITIAL.options.SLOWLY_FIND_AN_EXIT": {
         "Damage": "int"
       }
+    }
+  },
+  "THIS_OR_THAT.pages.INITIAL.description": {
+    "options": {
+      "THIS_OR_THAT.pages.INITIAL.options.PLAIN": {
+        "Gold": "int",
+        "HpLoss": "int"
+      },
+      "THIS_OR_THAT.pages.INITIAL.options.ORNATE": {
+        "Curse": "cards:CLUMSY"
+      }
+    },
+    "rolled": true
+  },
+  "TINKER_TIME.pages.CHOOSE_CARD_TYPE.description": {
+    "after": "TINKER_TIME.pages.INITIAL.options.CHOOSE_CARD_TYPE",
+    "options": {
+      "TINKER_TIME.pages.CHOOSE_CARD_TYPE.options.ATTACK": {},
+      "TINKER_TIME.pages.CHOOSE_CARD_TYPE.options.POWER": {},
+      "TINKER_TIME.pages.CHOOSE_CARD_TYPE.options.SKILL": {}
+    },
+    "rolled": true
+  },
+  "TINKER_TIME.pages.INITIAL.description": {
+    "options": {
+      "TINKER_TIME.pages.INITIAL.options.CHOOSE_CARD_TYPE": {}
     }
   },
   "TRASH_HEAP.pages.INITIAL.description": {
@@ -121,12 +774,42 @@
       }
     }
   },
+  "TRIAL.pages.INITIAL.description": {
+    "options": {
+      "TRIAL.pages.INITIAL.options.ACCEPT": {},
+      "TRIAL.pages.INITIAL.options.REJECT": {}
+    }
+  },
   "UNREST_SITE.pages.INITIAL.description": {
     "options": {
       "UNREST_SITE.pages.INITIAL.options.KILL": {
         "MaxHpLoss": "int"
       },
       "UNREST_SITE.pages.INITIAL.options.REST": {}
+    }
+  },
+  "WAR_HISTORIAN_REPY.pages.INITIAL.description": {
+    "options": {
+      "WAR_HISTORIAN_REPY.pages.INITIAL.options.UNLOCK_CAGE": {},
+      "WAR_HISTORIAN_REPY.pages.INITIAL.options.UNLOCK_CHEST": {}
+    }
+  },
+  "WATERLOGGED_SCRIPTORIUM.pages.INITIAL.description": {
+    "options": {
+      "WATERLOGGED_SCRIPTORIUM.pages.INITIAL.options.BLOODY_INK": {},
+      "WATERLOGGED_SCRIPTORIUM.pages.INITIAL.options.TENTACLE_QUILL": {
+        "Gold": "int"
+      },
+      "WATERLOGGED_SCRIPTORIUM.pages.INITIAL.options.TENTACLE_QUILL_LOCKED": {
+        "Gold": "int"
+      },
+      "WATERLOGGED_SCRIPTORIUM.pages.INITIAL.options.PRICKLY_SPONGE": {
+        "Cards": "int",
+        "PricklySpongeGold": "int"
+      },
+      "WATERLOGGED_SCRIPTORIUM.pages.INITIAL.options.PRICKLY_SPONGE_LOCKED": {
+        "PricklySpongeGold": "int"
+      }
     }
   },
   "WELLSPRING.pages.INITIAL.description": {
@@ -137,16 +820,43 @@
       "WELLSPRING.pages.INITIAL.options.BOTTLE": {}
     }
   },
-  "THE_LANTERN_KEY.pages.KEEP_THE_KEY.description": {
+  "WHISPERING_HOLLOW.pages.INITIAL.description": {
     "options": {
-      "THE_LANTERN_KEY.pages.KEEP_THE_KEY.options.FIGHT": {}
+      "WHISPERING_HOLLOW.pages.INITIAL.options.GOLD": {
+        "Gold": "int"
+      },
+      "WHISPERING_HOLLOW.pages.INITIAL.options.HUG": {
+        "HpLoss": "int"
+      }
     },
-    "after": "THE_LANTERN_KEY.pages.INITIAL.options.KEEP_THE_KEY"
+    "rolled": true
   },
-  "PUNCH_OFF.pages.I_CAN_TAKE_THEM.description": {
+  "WOOD_CARVINGS.pages.INITIAL.description": {
     "options": {
-      "PUNCH_OFF.pages.I_CAN_TAKE_THEM.options.FIGHT": {}
-    },
-    "after": "PUNCH_OFF.pages.INITIAL.options.I_CAN_TAKE_THEM"
+      "WOOD_CARVINGS.pages.INITIAL.options.BIRD": {
+        "BirdCard": "cards:PECK"
+      },
+      "WOOD_CARVINGS.pages.INITIAL.options.SNAKE": {
+        "SnakeEnchantment": "enchantments:SLITHER"
+      },
+      "WOOD_CARVINGS.pages.INITIAL.options.SNAKE_LOCKED": {},
+      "WOOD_CARVINGS.pages.INITIAL.options.TORUS": {
+        "ToricCard": "cards:TORIC_TOUGHNESS"
+      }
+    }
+  },
+  "ZEN_WEAVER.pages.INITIAL.description": {
+    "options": {
+      "ZEN_WEAVER.pages.INITIAL.options.BREATHING_TECHNIQUES": {
+        "BreathingTechniquesCost": "int"
+      },
+      "ZEN_WEAVER.pages.INITIAL.options.EMOTIONAL_AWARENESS": {
+        "EmotionalAwarenessCost": "int"
+      },
+      "ZEN_WEAVER.pages.INITIAL.options.ARACHNID_ACUPUNCTURE": {
+        "ArachnidAcupunctureCost": "int"
+      },
+      "ZEN_WEAVER.pages.INITIAL.options.LOCKED": {}
+    }
   }
 }

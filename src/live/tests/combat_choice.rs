@@ -119,6 +119,19 @@ fn observed_play(
         hand_idx: 0,
         target: target_index,
     });
+    let source = json!({"id":hand[0]["id"],"instance_id":hand[0]["instance_id"],"upgrade_level":hand[0]["upgrade_level"],
+            "target_id":target.map(|uid| uid.get())});
+    observed_pending(original, before, source, &candidates, kind, version)
+}
+
+fn observed_pending(
+    original: &RunManager,
+    before: Value,
+    source: Value,
+    candidates: &[Value],
+    kind: &str,
+    version: u8,
+) -> (Value, RunManager) {
     let fight = original.combat.as_ref().unwrap();
     let pc = fight.pending_choice.as_ref().unwrap();
     let player =
@@ -153,8 +166,7 @@ fn observed_play(
         "act":before["act"], "floor":before["floor"], "player_count":1, "run_state":before["run_state"],
         "capabilities":{"spiremind_combat_choice":version,"spiremind_native_current":1,"spiremind_power_visibility":1,
             "spiremind_allchar":1},
-        "source":{"id":hand[0]["id"],"instance_id":hand[0]["instance_id"],"upgrade_level":hand[0]["upgrade_level"],
-            "target_id":target.map(|uid| uid.get())},
+        "source":source,
         "choice_kind":kind, "min_select":pc.min_select,"max_select":pc.max_select,"selected_count":0,"can_cancel":false,
         "selected":[],"can_confirm":pc.min_select == 0,
         "cards":cards, "current":{"hand":fight.player.hand.iter().map(|uid| u64::from(uid.get()) + 1).collect::<Vec<_>>(),
@@ -164,6 +176,157 @@ fn observed_play(
         "before":before
     });
     (raw, original.clone())
+}
+
+fn mittens(hero: CharacterId) -> (Value, RunManager) {
+    let mut run = new_run_for(641120, hero, 1);
+    run.run_state.relics.push(sts2_core::RelicId::ToastyMittens);
+    let mut driver = Driver::new(641120);
+    for _ in 0..40 {
+        let next = driver.peek(&mut run);
+        if let Some(fight) = run.combat.as_ref()
+            && let Some(pending) = &fight.pending_choice
+        {
+            assert_eq!(pending.kind, sts2_core::ChoiceKind::ExhaustFromHand);
+            // BuildCombatState describes the board independently of the prompt.
+            let mut board = fight.clone();
+            board.pending_choice = None;
+            let mut before = advisor_experiment::allchar_frame(&run, &board).unwrap();
+            before["state_id"] = json!(101);
+            let hand = before["hand"].as_array().unwrap().clone();
+            return observed_pending(
+                &run,
+                before,
+                json!({"kind":"relic","id":"TOASTY_MITTENS","method":"FromHand","prompt":"TO_EXHAUST"}),
+                &hand,
+                "exhaust",
+                2,
+            );
+        }
+        let (action, kind) = match next {
+            Next::Decision(d) => d.member_action(0).unwrap(),
+            Next::Forced(f) => (f.action, f.kind),
+            Next::Terminal(t) => panic!("Unexpected ending: {:?}", t.error),
+        };
+        assert_ne!(kind, ApplyKind::Combat);
+        driver.apply(&mut run, &action, kind).unwrap();
+    }
+    panic!("No native Mittens selection");
+}
+
+#[test]
+fn mittens_rejects_wrong_source_partial_or_stale_hand() {
+    let _scope = Scope::enter(model::BUILD);
+    let (raw, _) = mittens(CharacterId::Regent);
+    let mut session = Session::new(1);
+    let Event::Observation(position) = session.accept(&raw).unwrap() else {
+        panic!("no position")
+    };
+    let obs = session.observe_native(&raw, position).unwrap();
+    let (mut run, _, actions) = combat_choice::prepare(&obs).unwrap();
+    let fight = run.combat.as_ref().unwrap();
+    assert!(fight.pending_cluster_resume.is_some());
+    let strength = fight.player_power_amount(sts2_core::PowerKind::Strength);
+    let first = fight.player.hand[0];
+    assert_eq!(
+        actions[0]["action"]["instance_id"],
+        raw["before"]["hand"][0]["instance_id"]
+    );
+    assert_eq!(actions[0]["action"]["offer_index"], actions.len() - 1);
+    let _ = run.take_action(RunAction::CombatResolveChoice { option: Some(0) });
+    let resolved = run.combat.as_ref().unwrap();
+    assert!(resolved.player.exhaust.contains(&first));
+    assert_eq!(
+        resolved.player_power_amount(sts2_core::PowerKind::Strength),
+        strength + 1
+    );
+    for (field, bad) in [
+        ("/source/id", json!("GAMBLING_CHIP")),
+        ("/source/kind", json!("power")),
+        ("/source/method", json!("FromCombatPile")),
+        ("/source/prompt", json!("TO_DISCARD")),
+        ("/current/hand/0", json!(0)),
+        ("/can_cancel", json!(true)),
+        ("/min_select", json!(0)),
+        ("/current/energy", json!(999)),
+        (
+            "/cards/0/instance_id",
+            raw["cards"][1]["instance_id"].clone(),
+        ),
+        ("/before/run_state/relics", json!([])),
+        ("/run_state/relics", json!([])),
+        ("/cards", json!([raw["cards"][0]])),
+        ("/choice_version", json!(1)),
+    ] {
+        let mut changed = raw.clone();
+        *changed.pointer_mut(field).unwrap() = bad;
+        assert!(
+            combat_choice::sanitize(&changed)
+                .and_then(|obs| combat_choice::prepare(&obs))
+                .is_err(),
+            "{field}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires original Ironclad and AllChar checkpoints"]
+fn mittens_model_smoke_matches_native_turn_start() {
+    let _scope = Scope::enter(model::BUILD);
+    let mut models = model::LiveModels::new(model::load(&model::default_weights()).unwrap(), None);
+    for hero in [
+        CharacterId::Regent,
+        CharacterId::Ironclad,
+        CharacterId::Silent,
+        CharacterId::Defect,
+        CharacterId::Necrobinder,
+    ] {
+        let (raw, mut oracle) = mittens(hero);
+        let obs = combat_choice::sanitize(&raw).unwrap();
+        let (mut restored, _, mapped) = combat_choice::prepare(&obs).unwrap();
+        assert_eq!(
+            oracle
+                .combat
+                .as_ref()
+                .unwrap()
+                .pending_choice
+                .as_ref()
+                .unwrap()
+                .post_effect,
+            restored
+                .combat
+                .as_ref()
+                .unwrap()
+                .pending_choice
+                .as_ref()
+                .unwrap()
+                .post_effect
+        );
+        let net = models.selected(hero).unwrap();
+        let Next::Decision(expected) = Driver::new(0).peek(&mut oracle) else {
+            panic!("no oracle")
+        };
+        let Next::Decision(actual) = Driver::new(0).peek(&mut restored) else {
+            panic!("no decision")
+        };
+        assert_eq!(expected.dtype, dt::COMBAT_CHOICE);
+        assert_eq!(expected.actions, actual.actions);
+        assert_eq!(expected.classes, actual.classes);
+        assert_eq!(expected.members, actual.members);
+        let a = model::observed_combat_row(net, &expected, &oracle).unwrap();
+        let b = model::observed_combat_row(net, &actual, &restored).unwrap();
+        assert!(
+            a == b,
+            "{hero:?} {:?}",
+            crate::live::compatibility::different_token_fields(&a, &b)
+        );
+        assert_eq!(
+            model::forward(net, &expected, &a).unwrap().0,
+            model::forward(net, &actual, &b).unwrap().0
+        );
+        assert_eq!(combat_choice::advise(net, &obs).unwrap()["status"], "ok");
+        eprintln!("{hero:?} Mittens matched {} choices", mapped.len());
+    }
 }
 
 #[test]

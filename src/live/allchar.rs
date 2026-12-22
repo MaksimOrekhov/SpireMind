@@ -806,6 +806,95 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires original AllChar weights"]
+    fn golden_compass_model_smoke_keeps_visible_path_and_later_forks() {
+        use sts2_core::{RelicId::GoldenCompass, map_generator::generate_golden_path_map};
+        let _scope = sts2_e2e::build::Scope::enter(BUILD);
+        let pin = model::Checkpoint::AllChar;
+        let net = model::load_checkpoint(pin, &pin.default_weights()).unwrap();
+        for act in [2, 3] {
+            let mut run = new_run_for(742090, CharacterId::Defect, 2);
+            run.debug_park_at_act_entrance(act, i32::from(act - 1) * 16)
+                .unwrap();
+            run.run_state.relics.push(GoldenCompass);
+            if act == 2 {
+                run.run_state.relic_counters.insert(GoldenCompass, 2);
+                run.run_state.current_act_map = Some(generate_golden_path_map(1));
+            }
+            for ctx in [Context::Map, Context::CardReward] {
+                let mut original = run.clone();
+                if ctx == Context::CardReward {
+                    let coord = original
+                        .run_state
+                        .current_act_map
+                        .as_ref()
+                        .unwrap()
+                        .points
+                        .iter()
+                        .find(|p| {
+                            p.coord.row == 1
+                                && p.point_type == sts2_core::map::MapPointType::Monster
+                        })
+                        .unwrap()
+                        .coord;
+                    original
+                        .debug_place_on_map(act, coord, vec![coord], 2, i32::from(act - 1) * 16 + 1)
+                        .unwrap();
+                    sts2_wire::graft::open_card_offer(
+                        &mut original,
+                        &json!(["GLACIER", "SKIM"]),
+                        true,
+                        false,
+                        None,
+                    )
+                    .unwrap();
+                }
+                let next = Driver::new(0).peek(&mut original);
+                let actions = match &next {
+                    Next::Decision(d) => d.actions.as_slice(),
+                    Next::Forced(f) => std::slice::from_ref(&f.action),
+                    _ => panic!("missing decision"),
+                };
+                let mut raw = sim_observation::screen(&original, ctx, actions).unwrap();
+                let relic = raw["run_state"]["relics"]
+                    .as_array_mut()
+                    .unwrap()
+                    .iter_mut()
+                    .find(|r| r["id"] == "GOLDEN_COMPASS")
+                    .unwrap();
+                relic["counter"] = json!(3);
+                let obs = observation::sanitize(&raw, ctx).unwrap();
+                let rebuilt = engine::reconstruct(&obs).unwrap();
+                assert!(rebuilt.run_state.relics.contains(&GoldenCompass));
+                assert_eq!(
+                    rebuilt
+                        .run_state
+                        .relic_counters
+                        .get(&GoldenCompass)
+                        .copied(),
+                    (act == 2).then_some(2)
+                );
+                let result = engine::advise(&net, &obs).unwrap();
+                if ctx == Context::Map && act == 2 {
+                    assert_eq!(result["status"], "forced");
+                    assert_eq!(result["legal_actions"][0]["action"]["col"], 3);
+                } else {
+                    let Next::Decision(d) = next else {
+                        panic!("expected a choice")
+                    };
+                    assert!(matches!(
+                        compare_screen(&net, &original, &obs, &d).unwrap(),
+                        Parity::ScreenExact
+                    ));
+                }
+                let mut incomplete = obs;
+                incomplete.board["map"] = Value::Null;
+                assert!(engine::reconstruct(&incomplete).is_err());
+            }
+        }
+    }
+
+    #[test]
     #[ignore = "requires original Ironclad weights"]
     fn toy_box_model_smoke_restores_map_and_card_reward_after_each_melt() {
         use sts2_core::RelicId::*;

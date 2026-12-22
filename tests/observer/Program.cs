@@ -49,6 +49,12 @@ const string input = """
                  "intents":[{"intent_type":"Attack","damage":5,"forecast":"hidden"}]}]}
     """;
 var frameA = SpireMindCurrent.Combat(JsonSerializer.Deserialize<Dictionary<string, object>>(input)!);
+var withCaps = JsonSerializer.Deserialize<Dictionary<string, object>>(input)!;
+withCaps["capabilities"] = new { spiremind_plan = 1, future_data = 1 };
+var projected = SpireMindCurrent.Combat(withCaps);
+Check(projected["capabilities"]?["spiremind_plan"]?.GetValue<int>() == 1 &&
+      projected["capabilities"]?["future_data"] == null &&
+      SpireMindCurrent.Key(frameA) == SpireMindCurrent.Key(projected), "combat plan negotiation survives projection");
 var frameB = SpireMindCurrent.Combat(JsonSerializer.Deserialize<Dictionary<string, object>>(
     input.Replace("hidden", "changed").Replace("a42", "a43").Replace(":42", ":43")
         .Replace("""{"id":"BASH","uid":17,"stable_idx":1},{"id":"ANGER","uid":28,"stable_idx":2}""",
@@ -200,6 +206,13 @@ restState["rest_can_leave"] = true;
 Check(SpireMindCurrent.RestKey("rest_site", restState) != restKey, "proceed changes the campfire position");
 Check(SpireMindCurrent.ScreenKey("rest_upgrade", restKey, new()) is null, "closed upgrade grid cannot confirm");
 var combatChoiceScreen = new Dictionary<string, object> { ["cards"] = new[] { 12, 16 }, ["current"] = new { Energy = 1 } };
+bool Mittens(string source = "TOASTY_MITTENS", string kind = "relic", string prompt = "TO_EXHAUST",
+    int min = 1, int max = 1, bool cancel = false) =>
+    SpireMindCurrent.MittensPrompt("FromHand", "TO_EXHAUST", source, kind, false, prompt, min, max, cancel);
+Check(Mittens() && !Mittens("BURNING_PACT") && !Mittens(kind: "card") && !Mittens(prompt: "TO_DISCARD")
+    && !Mittens(min: 0) && !Mittens(max: 2) && !Mittens(cancel: true), "Mittens needs its own mandatory exhaust prompt");
+Check(SpireMindCurrent.CombatChoiceKey(0, combatChoiceScreen, "first") !=
+    SpireMindCurrent.CombatChoiceKey(0, combatChoiceScreen, "second"), "turn-start board changes retire the pick");
 string combatChoiceKey = SpireMindCurrent.CombatChoiceKey(100, combatChoiceScreen);
 Check(SpireMindCurrent.ScreenKey("combat_choice", combatChoiceKey, combatChoiceScreen) == combatChoiceKey,
     "combat choice confirms only the witnessed position");
@@ -229,6 +242,17 @@ string eventKey = SpireMindCurrent.EventKey(eventState, new { Gold = 70 });
 var eventLease = new SpireMindLease(4, "a44", 44, 20, null, eventKey);
 Check(eventLease.Confirm(4, 20, null, SpireMindCurrent.ScreenKey("event", eventKey, eventState)) != null,
     "unchanged event can renew its lease");
+Check(eventLease.Confirm(5, 20, null, eventKey) is null, "event reconnect invalidates");
+Check(eventLease.Confirm(4, 20, null, SpireMindCurrent.EventKey(eventState, new { Gold = 69 })) is null,
+    "event resources invalidate");
+var originalOptions = eventState["event_options"];
+eventState["event_options"] = new[] { new { Gold = 101 } };
+Check(eventLease.Confirm(4, 20, null, SpireMindCurrent.EventKey(eventState, new { Gold = 70 })) is null,
+    "changed event cost invalidates");
+eventState["event_options"] = originalOptions;
+Check(SpireMindCurrent.EventKey(eventState, new { Buttons = new ulong[] { 11, 12 } }) !=
+    SpireMindCurrent.EventKey(eventState, new { Buttons = new ulong[] { 11, 13 } }),
+    "replaced event button invalidates even with identical text");
 eventState["event_page"] = "KEEP_THE_KEY";
 Check(SpireMindCurrent.EventKey(eventState, new { Gold = 70 }) != eventKey, "event page retires old advice");
 Check(SpireMindCurrent.ScreenKey("event", eventKey, new()) is null, "closed event cannot confirm");

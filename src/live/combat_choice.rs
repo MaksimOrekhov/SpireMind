@@ -1,11 +1,11 @@
-//! A single already-started manual play on a private native combat snapshot.
+//! A manual play or a witnessed turn-start choice on a private native snapshot.
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::OnceLock,
 };
 
 use serde_json::{Value, json};
-use sts2_advisor::board_targets::BoardTargets;
+use sts2_advisor::{board_targets::BoardTargets, instinct_screens, mirror_state};
 use sts2_core::{
     ChoiceKind, card_by_uid, creature_by_id,
     run_manager::{RunAction, RunManager},
@@ -29,6 +29,7 @@ use crate::{
 };
 
 pub(super) const CAPABILITY: &str = "spiremind_combat_choice";
+const MITTENS: &str = "TOASTY_MITTENS";
 
 fn fail(message: &str) -> Failure {
     Failure::new("combat_choice_observation", message)
@@ -67,38 +68,101 @@ pub(super) fn sanitize(raw: &Value) -> Result<Observation> {
     }
     let source = &raw["source"];
     let source_id = string(source, "id")?;
-    let contract = &contracts()[source_id];
-    let kind = string(contract, "kind")
-        .map_err(|_| fail("The source card has no validated choice contract"))?;
-    let pile = string(contract, "pile")?;
-    let version = &raw["choice_version"];
-    if (*version == 1 && !matches!(source_id, "ARMAMENTS" | "BURNING_PACT" | "TRUE_GRIT"))
-        || (*version == 2 && raw["current"]["stable_features"] != true)
-    {
-        return Err(fail("Missing the current model-feature witness"));
-    }
-    let instance = number(source, "instance_id", i64::MAX as u64)?;
+    let relic = source["kind"] == "relic";
     let original = list(b, "hand", 32)?;
-    let source_row = original
-        .iter()
-        .find(|row| row["instance_id"] == instance)
-        .ok_or_else(|| fail("The played instance is missing from the pre-play hand"))?;
-    if source_row["id"] != source_id
-        || source_row["upgrade_level"] != source["upgrade_level"]
-        || (!contract["upgrade"].is_null() && source_row["upgrade_level"] != contract["upgrade"])
-    {
-        return Err(fail(
-            "The source card or its upgrade does not match the pre-play frame",
-        ));
-    }
-    let min = contract["min"].as_u64().unwrap_or(1);
-    let max = if source_row["upgrade_level"] == 1 {
-        contract["upgradedMax"].as_u64()
+    let version = &raw["choice_version"];
+    let (kind, pile, instance, min, max, normalized_source) = if relic {
+        if *version != 2
+            || source_id != MITTENS
+            || source["method"] != "FromHand"
+            || source["prompt"] != "TO_EXHAUST"
+            || ["instance_id", "upgrade_level", "target_id"]
+                .iter()
+                .any(|key| !source[*key].is_null())
+            || raw["current"]["stable_features"] != true
+            || raw["can_confirm"] != false
+            || original.len() < 2
+            || list(raw, "cards", 32)?.len() != original.len()
+            || list(&b["run_state"], "relics", 128)?
+                .iter()
+                .filter(|r| r["id"] == MITTENS)
+                .count()
+                != 1
+            || list(&raw["run_state"], "relics", 128)?
+                .iter()
+                .filter(|r| r["id"] == MITTENS)
+                .count()
+                != 1
+        {
+            return Err(fail("Missing the mandatory Toasty Mittens hand selection"));
+        }
+        (
+            "exhaust",
+            "hand",
+            None,
+            1,
+            1,
+            json!({"kind":"relic","id":MITTENS,"method":"FromHand","prompt":"TO_EXHAUST"}),
+        )
     } else {
-        None
-    }
-    .or_else(|| contract["max"].as_u64())
-    .unwrap_or(1);
+        if !source["kind"].is_null() {
+            return Err(fail("Unknown combat choice source"));
+        }
+        let contract = &contracts()[source_id];
+        let kind = string(contract, "kind")
+            .map_err(|_| fail("The source card has no validated choice contract"))?;
+        let pile = string(contract, "pile")?;
+        if (*version == 1 && !matches!(source_id, "ARMAMENTS" | "BURNING_PACT" | "TRUE_GRIT"))
+            || (*version == 2 && raw["current"]["stable_features"] != true)
+        {
+            return Err(fail("Missing the current model-feature witness"));
+        }
+        let instance = number(source, "instance_id", i64::MAX as u64)?;
+        let source_row = original
+            .iter()
+            .find(|row| row["instance_id"] == instance)
+            .ok_or_else(|| fail("The played instance is missing from the pre-play hand"))?;
+        if source_row["id"] != source_id
+            || source_row["upgrade_level"] != source["upgrade_level"]
+            || (!contract["upgrade"].is_null()
+                && source_row["upgrade_level"] != contract["upgrade"])
+        {
+            return Err(fail(
+                "The source card or its upgrade does not match the pre-play frame",
+            ));
+        }
+        let min = contract["min"].as_u64().unwrap_or(1);
+        let max = if source_row["upgrade_level"] == 1 {
+            contract["upgradedMax"].as_u64()
+        } else {
+            None
+        }
+        .or_else(|| contract["max"].as_u64())
+        .unwrap_or(1);
+        let target = if contract["target"] == true {
+            let target = number(source, "target_id", u32::MAX.into())?;
+            if !list(b, "enemies", 32)?
+                .iter()
+                .any(|e| e["combat_id"] == target && e["is_alive"] == true)
+            {
+                return Err(fail("The target is not in the live pre-play enemy roster"));
+            }
+            Some(target)
+        } else {
+            if !source["target_id"].is_null() {
+                return Err(fail("This choice does not have a target"));
+            }
+            None
+        };
+        (
+            kind,
+            pile,
+            Some(instance),
+            min,
+            max,
+            json!({"id":source_id, "instance_id":instance, "upgrade_level":source_row["upgrade_level"], "target_id":target}),
+        )
+    };
     let selected = if max == 1 && raw["selected"].is_null() {
         &[][..]
     } else {
@@ -116,21 +180,6 @@ pub(super) fn sanitize(raw: &Value) -> Result<Observation> {
     {
         return Err(fail("The selection bounds or active confirmation differ"));
     }
-    let target = if contract["target"] == true {
-        let target = number(source, "target_id", u32::MAX.into())?;
-        if !list(b, "enemies", 32)?
-            .iter()
-            .any(|e| e["combat_id"] == target && e["is_alive"] == true)
-        {
-            return Err(fail("The target is not in the live pre-play enemy roster"));
-        }
-        Some(target)
-    } else {
-        if !source["target_id"].is_null() {
-            return Err(fail("This choice does not have a target"));
-        }
-        None
-    };
     let candidates = if pile == "hand" {
         original
     } else {
@@ -141,7 +190,7 @@ pub(super) fn sanitize(raw: &Value) -> Result<Observation> {
     for selected_id in selected {
         let id = selected_id
             .as_u64()
-            .filter(|id| *id > 0 && *id != instance)
+            .filter(|id| *id > 0 && Some(*id) != instance)
             .ok_or_else(|| fail("Invalid already-selected instance"))?;
         if !instances.insert(id)
             || candidates.iter().filter(|c| c["instance_id"] == id).count() != 1
@@ -154,7 +203,7 @@ pub(super) fn sanitize(raw: &Value) -> Result<Observation> {
         let upgrade = number(row, "upgrade_level", 16)?;
         let card = string(row, "id")?;
         let name = string(row, "name")?;
-        if row["index"] != index || id == instance || !instances.insert(id)
+        if row["index"] != index || Some(id) == instance || !instances.insert(id)
             || id == 0
             || candidates.iter().filter(|c| c["instance_id"] == id && c["id"] == card && c["upgrade_level"] == upgrade).count() != 1
         {
@@ -208,12 +257,46 @@ pub(super) fn sanitize(raw: &Value) -> Result<Observation> {
             "state_id":position, "game_version":b["game_version"], "mod_version":b["mod_version"],
             "floor":b["floor"], "act":b["act"], "player_count":1,
             "run_state":b["run_state"], "map":b["map"], "before":b,
-            "source":{"id":source_id, "instance_id":instance, "upgrade_level":source_row["upgrade_level"], "target_id":target},
+            "source":normalized_source,
             "choice_kind":kind, "min_select":min, "max_select":max, "selected_count":selected.len(), "can_cancel":false,
             "selected":selected, "can_confirm":can_confirm,
             "cards":offers, "current":current_frame
         }),
     })
+}
+
+// There is no PlayCardAction to replay at turn start. The choice is already
+// open in the game. Keep native hand order even when UI holders are reversed.
+fn open_mittens(before: &Observation, run: &mut RunManager) -> Result<()> {
+    // Validate the hand, enemy roster, costs and belt against the mirror.
+    // The legal actions at this point are the picks checked below, not plays.
+    engine::screen_actions(before, run)?;
+    let fight = run
+        .combat
+        .as_mut()
+        .ok_or_else(|| fail("Missing turn-start combat"))?;
+    if !fight
+        .relics
+        .iter()
+        .any(|r| r.kind == sts2_core::RelicKind::ToastyMittens && !r.is_melted)
+        || fight.pending_cluster_resume.is_some()
+    {
+        return Err(fail("No active Toasty Mittens hook"));
+    }
+    let options = list(&before.board, "hand", 32)?
+        .iter()
+        .enumerate()
+        .map(|(index, row)| {
+            json!({"pile":"hand","index":index,
+            "id":instinct_screens::registry_id(&row["id"]), "upgraded":row["upgrade_level"] == 1})
+        })
+        .collect::<Vec<_>>();
+    mirror_state::open_injected_choice(fight, "exhaust_from_hand", &options, 1, 1, false, false)
+        .map_err(|why| fail(&why))?;
+    if !mirror_state::arm_turn_start_resume(fight, MITTENS).map_err(|why| fail(&why))? {
+        return Err(fail("Cannot resume the Toasty Mittens selection"));
+    }
+    Ok(())
 }
 
 pub(super) fn prepare(obs: &Observation) -> Result<(RunManager, Vec<Value>, Vec<Value>)> {
@@ -224,7 +307,6 @@ pub(super) fn prepare(obs: &Observation) -> Result<(RunManager, Vec<Value>, Vec<
         board: b["before"].clone(),
     };
     let mut run = engine::reconstruct(&before)?;
-    let (_, legal) = engine::checked_actions(&before, &run)?;
     let fight = run
         .combat
         .as_ref()
@@ -249,38 +331,45 @@ pub(super) fn prepare(obs: &Observation) -> Result<(RunManager, Vec<Value>, Vec<
         }
         identities.extend(uids.iter().copied().zip(cards));
     }
-    let source = b["source"]["instance_id"].clone();
-    let index = hand
-        .iter()
-        .position(|row| row["instance_id"] == source)
-        .ok_or_else(|| fail("The manual source is missing"))?;
-    let uid = fight.player.hand[index];
-    let target_id = &b["source"]["target_id"];
-    let intended = legal
-        .iter()
-        .find(|row| {
-            let a = &row["action"];
-            a["kind"] == "play"
-                && a["card"]["hand_index"] == index
-                && a["target"]["combat_id"] == *target_id
-        })
-        .ok_or_else(|| fail("The already-started play was not legal on the pre-play frame"))?;
-    let play = BoardTargets::of(fight)
-        .engine_action(&json!({"action":"play", "card_index":index,
-        "target_index":intended["action"]["target"]["enemy_index"]}))
-        .ok_or_else(|| fail("The native target is missing"))?;
-    let rng = (fight.rng.clone(), fight.run_rng.clone());
-    let powers: Vec<_> = fight.powers.iter().cloned().collect();
-    let relics = fight.relics.clone();
     let draw = fight.player.draw.clone();
     let discard = fight.player.discard.clone();
     let exhaust = fight.player.exhaust.clone();
-    take_run_action(
-        &mut run,
-        &combat_to_rm(&play)
-            .map_err(|_| fail("The native action could not identify the manual play"))?,
-    )
-    .map_err(|_| fail("The native engine could not reconstruct the manual play"))?;
+    let rng = (fight.rng.clone(), fight.run_rng.clone());
+    let powers: Vec<_> = fight.powers.iter().cloned().collect();
+    let relics = fight.relics.clone();
+    let played = if b["source"]["kind"] == "relic" {
+        open_mittens(&before, &mut run)?;
+        None
+    } else {
+        let (_, legal) = engine::checked_actions(&before, &run)?;
+        let source = b["source"]["instance_id"].clone();
+        let index = hand
+            .iter()
+            .position(|row| row["instance_id"] == source)
+            .ok_or_else(|| fail("The manual source is missing"))?;
+        let uid = fight.player.hand[index];
+        let target_id = &b["source"]["target_id"];
+        let intended = legal
+            .iter()
+            .find(|row| {
+                let a = &row["action"];
+                a["kind"] == "play"
+                    && a["card"]["hand_index"] == index
+                    && a["target"]["combat_id"] == *target_id
+            })
+            .ok_or_else(|| fail("The already-started play was not legal on the pre-play frame"))?;
+        let play = BoardTargets::of(fight)
+            .engine_action(&json!({"action":"play", "card_index":index,
+        "target_index":intended["action"]["target"]["enemy_index"]}))
+            .ok_or_else(|| fail("The native target is missing"))?;
+        take_run_action(
+            &mut run,
+            &combat_to_rm(&play)
+                .map_err(|_| fail("The native action could not identify the manual play"))?,
+        )
+        .map_err(|_| fail("The native engine could not reconstruct the manual play"))?;
+        Some(uid)
+    };
     let fight = run
         .combat
         .as_ref()
@@ -296,7 +385,7 @@ pub(super) fn prepare(obs: &Observation) -> Result<(RunManager, Vec<Value>, Vec<
         || fight.player.exhaust != exhaust
         || (b["choice_version"] == 2
             && (!fight.powers.iter().eq(powers.iter()) || fight.relics != relics))
-        || fight.player.play.as_slice() != [uid]
+        || fight.player.play.as_slice() != played.as_slice()
         || b["min_select"] != pending.min_select
         || b["max_select"] != pending.max_select
         || pending.can_skip != (b["min_select"] == 0)

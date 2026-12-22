@@ -30,19 +30,41 @@ internal static partial class SimScreenAdvice
     internal static bool IsSpireMindCombatChoiceActive(NPlayerHand hand) =>
         hand is { CurrentMode: NPlayerHand.Mode.UpgradeSelect or NPlayerHand.Mode.SimpleSelect } &&
         GodotObject.IsInstanceValid(hand) && hand.IsVisibleInTree() &&
-        SpireMindCombatChoicePlay.Current() != null;
+        (SpireMindCombatChoicePlay.Current() != null || IsMittensPrompt(hand));
+
+    // The pinned game awaits CardSelectCmd.FromHand in AfterPlayerTurnStart.
+    // A TO_EXHAUST prompt alone also matches several cards and powers.
+    private static bool IsMittensPrompt(NPlayerHand hand)
+    {
+        if (hand.CurrentMode != NPlayerHand.Mode.SimpleSelect || !CombatManager.Instance.IsInProgress ||
+            CombatChoicePrefs?.GetValue(hand) is not CardSelectorPrefs prefs ||
+            CombatChoiceSelected?.GetValue(hand) is not System.Collections.IEnumerable selected ||
+            selected.Cast<object>().Any() || SimCardSelectContext.ChoiceContext == null ||
+            SimCardSelectContext.ChoicePlayer is not { PlayerCombatState: { } pcs } player ||
+            !SpireMindCurrent.IsSettled(pcs.PlayPile.Cards.Count) || pcs.Hand.Cards.Count < 2)
+            return false;
+        var (method, prompt, source, cancelable) = SimCardSelectContext.Peek();
+        return SpireMindCurrent.MittensPrompt(method, prompt, source, SimCardSelectContext.SourceKind,
+            cancelable, prefs.Prompt.LocEntryKey, prefs.MinSelect, prefs.MaxSelect, prefs.Cancelable) &&
+            player.Relics.Any(r => r.Id.Entry == source);
+    }
 
     private static SimScreenDecision? DescribeObservedCombatChoice(bool witnessOnly)
     {
         if (NPlayerHand.Instance is not { } hand ||
             hand.CurrentMode is not (NPlayerHand.Mode.UpgradeSelect or NPlayerHand.Mode.SimpleSelect) ||
             !GodotObject.IsInstanceValid(hand) || !hand.IsVisibleInTree() ||
-            SpireMindCombatChoicePlay.Current() is not { } pending ||
-            pending.Contract.Pile != "hand" ||
             CombatChoicePrefs?.GetValue(hand) is not CardSelectorPrefs prefs ||
             CombatChoiceSelected?.GetValue(hand) is not System.Collections.IEnumerable selected ||
+            CombatChoiceFilter == null || prefs.Cancelable)
+            return null;
+        var pending = SpireMindCombatChoicePlay.Current();
+        if (pending == null)
+        {
+            if (!IsMittensPrompt(hand)) return null;
+        }
+        else if (pending.Contract.Pile != "hand" ||
             prefs.MinSelect != pending.Contract.Minimum || prefs.MaxSelect != pending.Contract.Maximum(pending.Upgrade) ||
-            CombatChoiceFilter == null || prefs.Cancelable ||
             (pending.Contract.Kind == "upgrade") != (hand.CurrentMode == NPlayerHand.Mode.UpgradeSelect) ||
             prefs.Prompt.LocEntryKey != pending.Contract.Prompt)
             return null;
@@ -52,7 +74,7 @@ internal static partial class SimScreenAdvice
         var confirm = HandConfirmButton(hand);
         bool canConfirm = prefs.MaxSelect > 1 && confirm is { IsEnabled: true } && confirm.IsVisibleInTree();
         var filter = CombatChoiceFilter.GetValue(hand) as Func<CardModel, bool>;
-        if (filter == null && pending.Contract.Kind is "upgrade" or "retain")
+        if (filter == null && pending?.Contract.Kind is "upgrade" or "retain")
             return null;
         var mounted = hand.ActiveHolders.Where(holder => GodotObject.IsInstanceValid(holder) &&
             holder.IsVisibleInTree() && holder.CardNode is { Model: { } card } node && node.IsVisibleInTree() &&
@@ -74,7 +96,7 @@ internal static partial class SimScreenAdvice
             (card, (Control?)holders.FirstOrDefault(holder => ReferenceEquals(holder.CardModel, card)))), witnessOnly);
     }
 
-    private static SimScreenDecision? BuildObservedCombatChoice(CanvasItem screen, SpireMindCombatChoicePlay.Witness pending,
+    private static SimScreenDecision? BuildObservedCombatChoice(CanvasItem screen, SpireMindCombatChoicePlay.Witness? pending,
         IEnumerable<(CardModel Card, Control? Holder)> options, bool witnessOnly, IReadOnlyList<CardModel>? picked = null,
         Control? confirm = null)
     {
@@ -84,8 +106,8 @@ internal static partial class SimScreenAdvice
             return null;
         // Admitted sources have a deterministic prologue. A real perk hook
         // that changes a policy feature must be witnessed before we infer.
-        var current = SpireMindCombatChoicePlay.FeatureFrame(player, combat, pending.Contract);
-        if (!JsonNode.DeepEquals(pending.Features, current))
+        if (pending != null && !JsonNode.DeepEquals(pending.Features,
+            SpireMindCombatChoicePlay.FeatureFrame(player, combat, pending.Contract)))
             return null;
         var offers = new List<Dictionary<string, object?>>();
         var nodes = new List<Control?>();
@@ -105,15 +127,37 @@ internal static partial class SimScreenAdvice
         }
         if (offers.Count == 0)
             return null;
+        JsonObject before;
+        object source;
+        if (pending == null)
+        {
+            if (screen is not NPlayerHand || SimMp.PlayerCount != 1 ||
+                !ReferenceEquals(SimCardSelectContext.ChoicePlayer, player) ||
+                run.CurrentMapCoord == null || offers.Count != pcs.Hand.Cards.Count ||
+                !pcs.Hand.Cards.Select(SpireMindCurrent.HandInstance).ToHashSet().SetEquals(
+                    offers.Select(o => (long)o["instance_id"]!)) ||
+                SimCombatHandler.BuildCombatState(player, nativeCurrent: true, stamp: !witnessOnly) is not { } frame)
+                return null;
+            frame["type"] = "advice_request";
+            frame["advice_for"] = "combat_action";
+            frame["map"] = SimStateExtractor.SerializeMapGraph(run);
+            before = SpireMindCurrent.Combat(frame);
+            source = new { kind = "relic", id = "TOASTY_MITTENS", method = "FromHand", prompt = "TO_EXHAUST" };
+        }
+        else
+        {
+            before = pending.Before;
+            source = new { id = pending.Card.Id.Entry, instance_id = pending.Instance,
+                upgrade_level = pending.Upgrade, target_id = pending.Target };
+        }
         var state = new Dictionary<string, object>
         {
             ["type"] = "combat_choice",
             ["choice_version"] = 2,
-            ["source"] = new { id = pending.Card.Id.Entry, instance_id = pending.Instance,
-                upgrade_level = pending.Upgrade, target_id = pending.Target },
-            ["choice_kind"] = pending.Contract.Kind,
-            ["min_select"] = pending.Contract.Minimum,
-            ["max_select"] = pending.Contract.Maximum(pending.Upgrade),
+            ["source"] = source,
+            ["choice_kind"] = pending?.Contract.Kind ?? "exhaust",
+            ["min_select"] = pending?.Contract.Minimum ?? 1,
+            ["max_select"] = pending == null ? 1 : pending.Contract.Maximum(pending.Upgrade),
             ["selected_count"] = picked?.Count ?? 0,
             ["selected"] = picked?.Select(SpireMindCurrent.HandInstance).ToArray() ?? Array.Empty<long>(),
             ["can_confirm"] = confirm != null,
@@ -136,10 +180,11 @@ internal static partial class SimScreenAdvice
                 }).ToArray(),
             },
         };
-        string signature = SpireMindCurrent.CombatChoiceKey(pending.StateId, state);
+        string signature = SpireMindCurrent.CombatChoiceKey(pending?.StateId ?? 0, state,
+            pending == null ? SpireMindCurrent.Key(before) : null);
         if (!witnessOnly)
         {
-            state["before"] = pending.Before;
+            state["before"] = before;
             SimStateExtractor.ApplyEnvelope(state, run, player, nativeCurrent: true);
         }
         return new SimScreenDecision
