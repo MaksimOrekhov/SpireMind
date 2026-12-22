@@ -278,7 +278,11 @@ fn screen_actions(obs: &Observation, rm: &RunManager) -> Result<BTreeMap<Action,
         }
         Context::CardReward => {
             let cards = list(b, "cards", 16)?;
-            if cards.is_empty() || rm.card_reward_options().len() != cards.len() {
+            if cards.is_empty()
+                || rm.card_reward_options().len() != cards.len()
+                || rm.card_offer_choose_screen() != (b["surface"] == "choose_a_card")
+                || rm.card_offer_can_skip() != boolean(b, "can_skip")?
+            {
                 return Err(coverage(
                     "Card reward cannot be matched to the engine offer",
                 ));
@@ -598,8 +602,10 @@ pub(super) fn reconstruct(obs: &Observation) -> Result<RunManager> {
         ));
     }
     board["seedless"] = json!(true);
+    let choose = obs.context == Context::CardReward && board["surface"] == "choose_a_card";
     if (obs.context == Context::Map
-        || (obs.context == Context::RunOffer && board["offer_kind"] == "neow"))
+        || (obs.context == Context::RunOffer && board["offer_kind"] == "neow")
+        || (choose && board["act"] == 1 && number(&board, "floor", 100)? <= 1))
         && board["map"]["current"].is_null()
     {
         let map = &board["map"];
@@ -680,7 +686,7 @@ pub(super) fn reconstruct(obs: &Observation) -> Result<RunManager> {
                 &mut rm,
                 &Value::Array(cards),
                 boolean(&board, "can_skip")?,
-                false,
+                choose,
                 None,
             )
             .map_err(|_| rebuild("Upstream could not reconstruct this card offer"))?;

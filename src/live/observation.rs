@@ -772,22 +772,77 @@ pub(super) fn confirm_power_capability(raw: &Value) -> Result<()> {
     Ok(())
 }
 
+// SimScreenAdvice.DescribeChooseACard uses the same wire surface for a
+// permanent deck offer and a card generated into combat. Only admit the
+// former in an Event room. The optional prefix metadata is evidence, never
+// a reason to reinterpret a combat offer when the embedded board is absent.
+fn deck_choice(raw: &Value) -> Result<bool> {
+    let unsupported = || {
+        Failure::new(
+            "unsupported_state",
+            "Expected an ordinary reward or an out-of-combat event deck choice",
+        )
+    };
+    if !raw["combat"].is_null() {
+        return Err(unsupported());
+    }
+    if raw["surface"].is_null() {
+        return Ok(false);
+    }
+    if raw["surface"] != "choose_a_card"
+        || raw["current_room"] != "Event"
+        || [
+            "player",
+            "hand",
+            "enemies",
+            "round",
+            "encounter_id",
+            "available_actions",
+            "source_upgraded",
+            "source_target_index",
+        ]
+        .iter()
+        .any(|k| !raw[*k].is_null())
+    {
+        return Err(unsupported());
+    }
+    // The pinned producer sends this group only when the context belongs
+    // to the current screen. A missing model is normal for some hooks.
+    if ["source", "prompt_key", "source_kind", "source_model"]
+        .iter()
+        .any(|k| !raw[*k].is_null())
+    {
+        if raw["source"] != "FromChooseACardScreen" || raw["prompt_key"] != "TO_OBTAIN" {
+            return Err(unsupported());
+        }
+        match (raw["source_kind"].as_str(), raw["source_model"].as_str()) {
+            (Some("relic"), Some(id))
+                if list(&raw["run_state"], "relics", 128)?
+                    .iter()
+                    .any(|r| r["id"] == id) => {}
+            (Some("model"), Some(id)) if !id.is_empty() => {}
+            (None, None) if raw["source_kind"].is_null() && raw["source_model"].is_null() => {}
+            _ => return Err(unsupported()),
+        }
+    }
+    Ok(true)
+}
+
 fn project(
     raw: &Value,
     context: Context,
     validate_power: fn(&Value, Owner) -> Result<Value>,
     card_status_from_producer: bool,
 ) -> Result<Observation> {
-    if context == Context::CardReward && (!raw["surface"].is_null() || !raw["combat"].is_null()) {
-        return Err(Failure::new(
-            "unsupported_state",
-            "Only the normal card reward screen is supported",
-        ));
-    }
+    let choose = context == Context::CardReward && deck_choice(raw)?;
     let mut b = object(
         raw,
         "type advice_for state_id request_id game_version mod_version player_count act act_name floor current_room run_state map surface nodes cards can_skip player hand draw_pile discard_pile exhaust_pile play_pile draw_pile_count discard_pile_count exhaust_pile_count enemies potions available_actions round room_type encounter_id allies orbs orb_capacity pets combat turn shop_slots removal_cards shop_gold can_cancel_removal removal_price rest_options rest_taken rest_cards rest_can_leave rest_can_cancel event_id event_page event_options event_trail offer_kind offer_source run_offers offered_potion",
-        "seed seedless seedless_seed rng coop_rng combat_log capabilities brain language forecast encounter_queue event_queue",
+        if choose {
+            "seed seedless seedless_seed rng coop_rng combat_log capabilities brain language forecast encounter_queue event_queue source prompt_key source_model source_kind source_target_index source_upgraded"
+        } else {
+            "seed seedless seedless_seed rng coop_rng combat_log capabilities brain language forecast encounter_queue event_queue"
+        },
         "advice_request",
     )?;
     if b["type"] != "advice_request" || b["mod_version"] != MOD {
@@ -960,6 +1015,14 @@ fn project(
         Context::CardReward => {
             string(&b, "current_room")?;
             boolean(&b, "can_skip")?;
+            if choose
+                && list(&b, "cards", 16)?
+                    .iter()
+                    .enumerate()
+                    .any(|(i, c)| c["index"] != i)
+            {
+                return Err(schema("choose-a-card holder order"));
+            }
             b["cards"] = map_list(list(&b, "cards", 16)?, |c| {
                 let c = card(c)?;
                 number(&c, "index", 255)?;
@@ -982,6 +1045,7 @@ fn project(
         Context::Combat => {
             "player hand draw_pile discard_pile exhaust_pile play_pile draw_pile_count discard_pile_count exhaust_pile_count enemies potions available_actions round room_type encounter_id allies orbs orb_capacity pets turn"
         }
+        Context::CardReward if choose => "cards can_skip surface",
         Context::CardReward => "cards can_skip",
         Context::Map => "nodes",
         Context::Shop | Context::ShopRemoval => {

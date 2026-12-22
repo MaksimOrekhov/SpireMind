@@ -10,6 +10,130 @@ use sts2_wire::{emit::run_manager as run_wire, graft};
 use super::{Context, engine, model, observation};
 use crate::live::sim_observation;
 
+fn paperweight(hero: CharacterId, screenshot: bool) -> (RunManager, Value) {
+    let mut run = new_run_for(742_090, hero, 1);
+    graft::set_neow_offers(&mut run, "WINGED_BOOTS", "LEAD_PAPERWEIGHT", "HEFTY_TABLET").unwrap();
+    graft::enter_event(&mut run, "NEOW").unwrap();
+    let _ = run.take_action(sts2_core::run_manager::RunAction::EventChoice { idx: 1 });
+    assert!(run.card_offer_choose_screen());
+    assert!(run.card_offer_can_skip());
+    assert_eq!(run.card_reward_options().len(), 2);
+    if screenshot {
+        // Only the two public offers from the report. The remaining run
+        // state is simulator-derived and is not a capture of the player's deck.
+        use sts2_core::cards::CardId;
+        let cards = [CardId::Restlessness, CardId::JackOfAllTrades]
+            .map(|id| sts2_content::cards::spec_index::card_pod_from_id(id, false).unwrap());
+        run.debug_open_card_offer(&cards, true, true, None);
+    }
+    let actions = run_wire::available_actions(&run);
+    let mut raw =
+        sim_observation::screen(&run, Context::CardReward, actions.as_array().unwrap()).unwrap();
+    raw["capabilities"] =
+        json!({"spiremind_power_visibility":1,"spiremind_allchar":1,"spiremind_native_current":1});
+    raw["surface"] = json!("choose_a_card");
+    raw["source"] = json!("FromChooseACardScreen");
+    raw["prompt_key"] = json!("TO_OBTAIN");
+    raw["source_kind"] = json!("relic");
+    raw["source_model"] = json!("LEAD_PAPERWEIGHT");
+    raw["combat"] = Value::Null;
+    raw["source_upgraded"] = Value::Null;
+    raw["source_target_index"] = Value::Null;
+    (run, raw)
+}
+
+#[test]
+fn event_card_choice_is_distinct_from_combat_generation_and_normal_rewards() {
+    let _scope = Scope::enter(model::BUILD);
+    let (_, raw) = paperweight(CharacterId::Regent, true);
+    let project = |b: &Value| observation::sanitize_live(b, Context::CardReward);
+    let obs = project(&raw).unwrap();
+    assert_eq!(obs.board["surface"], "choose_a_card");
+    let mut bare = raw.clone();
+    for key in [
+        "source",
+        "prompt_key",
+        "source_kind",
+        "source_model",
+        "source_upgraded",
+        "source_target_index",
+    ] {
+        bare.as_object_mut().unwrap().remove(key);
+    }
+    bare["rng"] = json!({"rewards":42});
+    assert_eq!(project(&bare).unwrap().board, obs.board);
+    bare.as_object_mut().unwrap().remove("surface");
+    assert_ne!(project(&bare).unwrap().board, obs.board);
+    for (field, bad) in [
+        ("combat", json!({})),
+        ("current_room", json!("Monster")),
+        ("source_kind", json!("potion")),
+        ("source_kind", json!("card")),
+        ("prompt_key", json!("TO_UPGRADE")),
+        ("source_model", json!("UNKNOWN")),
+        ("source_target_index", json!(0)),
+        ("surface", json!("unknown")),
+        ("hand", json!([])),
+    ] {
+        let mut changed = raw.clone();
+        changed[field] = bad;
+        assert!(project(&changed).is_err(), "{field}");
+    }
+    let mut wrong = raw.clone();
+    wrong["cards"][1]["index"] = json!(0);
+    assert!(project(&wrong).is_err());
+    let mut no_skip = raw;
+    no_skip["can_skip"] = json!(false);
+    let obs = project(&no_skip).unwrap();
+    let run = engine::reconstruct(&obs).unwrap();
+    assert_eq!(engine::checked_actions(&obs, &run).unwrap().1.len(), 2);
+}
+
+#[test]
+#[ignore = "requires both pinned original weights"]
+fn paperweight_model_smoke_uses_the_native_choose_screen_with_skip() {
+    let _scope = Scope::enter(model::BUILD);
+    let mut models = model::LiveModels::new(model::load(&model::default_weights()).unwrap(), None);
+    for &hero in sts2_e2e::env::characters_for(model::BUILD) {
+        let net = models.selected(hero).unwrap();
+        for screenshot in [false, true] {
+            let (mut original, mut raw) = paperweight(hero, screenshot);
+            if screenshot {
+                raw["map"]["current"] = Value::Null;
+                raw["cards"][0]["name"] = json!("Неугомонность");
+                raw["cards"][1]["name"] = json!("Мастер на все руки");
+            }
+            let obs = observation::sanitize_live(&raw, Context::CardReward).unwrap();
+            let mut candidate = engine::reconstruct(&obs).unwrap();
+            assert!(candidate.card_offer_choose_screen());
+            let (rows, mapped) = engine::checked_actions(&obs, &candidate).unwrap();
+            assert_eq!(rows, run_wire::available_actions(&original));
+            assert_eq!(mapped.len(), 3);
+            for c in raw["cards"].as_array().unwrap() {
+                assert!(mapped.iter().any(|m| m["action"]["id"] == c["id"]
+                    && m["action"]["offer_index"] == c["index"]
+                    && m["action"]["name"] == c["name"]));
+            }
+            assert!(mapped.iter().any(|m| m["action"]["kind"] == "skip"));
+            let Next::Decision(expected) = Driver::new(0).peek(&mut original) else {
+                panic!("missing choice")
+            };
+            let actual = engine::checked_decision(&obs, &mut candidate, &rows).unwrap();
+            assert_eq!(actual.actions, expected.actions);
+            assert_eq!(actual.classes, expected.classes);
+            assert_eq!(actual.members, expected.members);
+            let a = model::policy_tokens(net, &actual, &candidate, &mut TokCache::new()).unwrap();
+            let b = model::policy_tokens(net, &expected, &original, &mut TokCache::new()).unwrap();
+            assert!(a == b, "{hero:?} screenshot={screenshot}");
+            assert_eq!(
+                model::forward(net, &actual, &a.into()).unwrap().0,
+                model::forward(net, &expected, &b.into()).unwrap().0
+            );
+            assert_eq!(engine::advise(net, &obs).unwrap()["status"], "ok");
+        }
+    }
+}
+
 fn fixture(character: CharacterId, kind: &str, source: &str) -> (RunManager, Value) {
     let mut run = new_run_for(742_090, character, 0);
     run.debug_park_at_act_entrance(1, 0).unwrap();
