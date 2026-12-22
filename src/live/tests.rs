@@ -232,6 +232,74 @@ fn native_current_keeps_test_subjects_observed_respawn_decision() {
     );
 }
 
+#[test]
+fn waterfall_giant_final_turn() {
+    use sts2_core::{run_manager::RunAction, runstate::RoomType};
+    use sts2_wire::{emit, graft, scenario};
+    let _scope = sts2_e2e::build::Scope::enter(model::BUILD);
+    let mut run = engine::reconstruct(&native_current::sanitize(&native_board()).unwrap()).unwrap();
+    let fight = scenario::build_scenario_state_for_version(
+        model::BUILD,
+        7,
+        "Ironclad",
+        &vec!["StrikeIronclad".to_owned(); 10],
+        80,
+        80,
+        &[],
+        &[],
+        "WATERFALL_GIANT_BOSS",
+        0,
+        None,
+        None,
+    )
+    .unwrap();
+    run.debug_set_room_type(RoomType::Boss);
+    graft::set_combat_encounter(&mut run, "WATERFALL_GIANT_BOSS").unwrap();
+    run.debug_enter_combat(fight, RoomType::Boss);
+    let _ = run.take_action(RunAction::EndTurn);
+    let fight = run.combat.as_mut().unwrap();
+    let uid = fight.enemy_uids[0];
+    fight
+        .creatures
+        .iter_mut()
+        .find(|c| c.id == uid.0)
+        .unwrap()
+        .current_hp = 1;
+    let _ = run.take_action(RunAction::PlayCard {
+        hand_idx: 0,
+        target: Some(0),
+    });
+    for phase in ["ABOUT_TO_BLOW_MOVE", "EXPLODE_MOVE"] {
+        let fight = run.combat.as_ref().unwrap();
+        let mut raw = super::advisor_experiment::allchar_frame(&run, fight).unwrap();
+        let e = &raw["enemies"][0];
+        assert_eq!(e["max_hp"], 999_999_999);
+        assert_eq!(e["id"], "WaterfallGiant");
+        assert_eq!(e["current_move"], phase.trim_end_matches("_MOVE"));
+        raw["enemies"][0]["id"] = json!("WATERFALL_GIANT");
+        raw["enemies"][0]["current_move"] = json!(phase);
+        let obs = native_current::sanitize(&raw).unwrap();
+        let restored = engine::reconstruct(&obs).unwrap();
+        assert_eq!(
+            engine::checked_actions(&obs, &restored).unwrap().0,
+            emit::legal_actions(fight)
+        );
+        for (path, bad) in [
+            ("/enemies/0/intents/0/intent_type", json!("Buff")),
+            ("/enemies/0/current_move", json!("RAM_MOVE")),
+            ("/enemies/0/max_hp", json!(999_999_998)),
+            ("/enemies/0/id", json!("NIBBIT")),
+            ("/encounter_id", json!("OTHER")),
+            ("/enemies/0/hp", json!(1_000_000_000)),
+        ] {
+            let mut changed = raw.clone();
+            *changed.pointer_mut(path).unwrap() = bad;
+            assert!(native_current::sanitize(&changed).is_err());
+        }
+        let _ = run.take_action(RunAction::EndTurn);
+    }
+}
+
 fn change_native_future(b: &mut Value, axis: usize) {
     match axis {
         0 => {

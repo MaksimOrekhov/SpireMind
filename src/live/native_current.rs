@@ -408,7 +408,23 @@ fn verify_board(b: &Value) -> Result<()> {
         stolen_cards(enemy)?;
         active |= boolean(enemy, "is_alive")? || awaiting_test_subject_respawn(enemy);
         boolean(enemy, "is_hittable")?;
-        let max_hp = number(enemy, "max_hp", 100_000)?;
+        // WaterfallGiant.TriggerAboutToBlowState replaces both HP fields.
+        // Further hits reduce current HP even though the UI hides the bar.
+        let max_hp = if enemy["max_hp"] == 999_999_999
+            && b["encounter_id"] == "WATERFALL_GIANT_BOSS"
+            && b["room_type"] == "Boss"
+            && b["enemies"].as_array().is_some_and(|rows| rows.len() == 1)
+            && enemy["id"] == "WATERFALL_GIANT"
+            && enemy["is_alive"] == true
+            && enemy["hp"].as_u64().is_some_and(|hp| hp > 0)
+            && matches!(list(enemy, "intents", 8)?, [intent] if matches!(
+                (enemy["current_move"].as_str(),intent["intent_type"].as_str()),
+                (Some("ABOUT_TO_BLOW_MOVE"),Some("Stun")) | (Some("EXPLODE_MOVE"),Some("DeathBlow"))
+            )) {
+            999_999_999
+        } else {
+            number(enemy, "max_hp", 100_000)?
+        };
         number(enemy, "hp", max_hp)?;
         number(enemy, "block", 100_000)?;
         for intent in list(enemy, "intents", 8)? {
