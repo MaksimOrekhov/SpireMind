@@ -566,6 +566,34 @@ fn event_zen_weaver_price_boundaries_and_button_identity() {
 }
 
 #[test]
+fn event_late_trader_matches_all_three_pairs_and_rejects_duplicate_payment() {
+    let _scope = Scope::enter(model::BUILD);
+    let page = "RELIC_TRADER.pages.INITIAL.description";
+    let mut run = native_event(CharacterId::Ironclad, "RELIC_TRADER");
+    let version = run.run_state.game_version;
+    run.run_state.relics = "BURNING_BLOOD LEAD_PAPERWEIGHT HAPPY_FLOWER JUZU_BRACELET
+        BLOOD_VIAL MEAL_TICKET PENDULUM BAG_OF_PREPARATION ALCHEMICAL_COFFER BING_BONG
+        AMETHYST_AUBERGINE SHOVEL KUSARIGAMA CLOAK_CLASP LORDS_PARASOL VENERABLE_TEA_SET
+        REPTILE_TRINKET SCREAMING_FLAGON FRAGRANT_MUSHROOM CENTENNIAL_PUZZLE LANTERN
+        STRAWBERRY RIPPLE_BASIN THE_ABACUS"
+        .split_whitespace()
+        .map(|name| graft::resolve_relic_id(name, version).unwrap())
+        .collect();
+    let mut raw = declared_frame(&run, page, &crate::live::event::contracts()[page]);
+    for row in raw["event_options"].as_array_mut().unwrap() {
+        row["terms"] = match row["slot"].as_u64().unwrap() {
+            0 => json!({"TopRelicOwned":"RIPPLE_BASIN","TopRelicNew":"NUNCHAKU"}),
+            1 => json!({"MiddleRelicOwned":"PENDULUM","MiddleRelicNew":"FESTIVE_POPPER"}),
+            2 => json!({"BottomRelicOwned":"HAPPY_FLOWER","BottomRelicNew":"REGAL_PILLOW"}),
+            _ => unreachable!(),
+        };
+    }
+    assert!(supported(&raw));
+    raw["event_options"][0]["terms"]["TopRelicOwned"] = json!("PENDULUM");
+    assert!(!supported(&raw));
+}
+
+#[test]
 fn event_dynamic_offers_reject_corrupt_terms_and_history() {
     let _scope = Scope::enter(model::BUILD);
     for (id, term) in [
