@@ -285,6 +285,7 @@ struct Live {
     native_current: bool,
     latest: Mutex<Latest>,
     cache: Mutex<Option<CachedAdvice>>,
+    ancient_failures: Mutex<diagnostics::AncientFailures>,
     blocked_corpus: Mutex<Option<diagnostics::Corpus>>,
     wake: Condvar,
     plan_wake: Option<Condvar>,
@@ -325,7 +326,19 @@ impl Live {
                 ),
             };
             let mut result = decorate(value, &job.observation, job.position, "advisor_tcp");
-            if let Some(code) = result["error"]["code"].as_str() {
+            result["observation_id"] = json!(id);
+            if result["error"].is_object()
+                && !self
+                    .ancient_failures
+                    .lock()
+                    .unwrap()
+                    .annotate(&job.observation.board, &mut result)
+            {
+                result["duplicate_diagnostic"] = json!(true);
+            }
+            if let Some(code) = result["error"]["code"].as_str()
+                && result["duplicate_diagnostic"] != true
+            {
                 self.record_block(
                     &job.observation.board,
                     job.position,
@@ -334,7 +347,6 @@ impl Live {
                     Some(&id),
                 );
             }
-            result["observation_id"] = json!(id);
             result["reused"] = json!(reused);
             let plan = if self.plan_wake.is_some()
                 && job.observation.context == crate::contract::Context::Combat
@@ -412,7 +424,9 @@ impl Live {
                     frame["received_qpc"] = json!(tick);
                 }
             }
-            self.terminal.emit(&result);
+            if result["duplicate_diagnostic"] != true {
+                self.terminal.emit(&result);
+            }
             latest.display = true;
         }
     }
@@ -605,10 +619,22 @@ impl Live {
                                     let context = observation::context(&raw).ok();
                                     let native_combat = self.native_current
                                         && context == Some(crate::contract::Context::Combat);
-                                    if !native_combat {
-                                        self.record_block(&raw, p, "observation", e.code, None);
-                                    }
+                                    let code = e.code;
                                     let mut event = blocked(e);
+                                    let log = self
+                                        .ancient_failures
+                                        .lock()
+                                        .unwrap()
+                                        .annotate(&raw, &mut event);
+                                    if !native_combat && log {
+                                        self.record_block(
+                                            &raw,
+                                            p,
+                                            "observation",
+                                            code,
+                                            event["observation_id"].as_str(),
+                                        );
+                                    }
                                     event["position"] = json!(p);
                                     event["context"] = json!(context);
                                     if native_combat {
@@ -622,7 +648,9 @@ impl Live {
                                                 }));
                                         }
                                     }
-                                    self.terminal.emit(&event);
+                                    if log {
+                                        self.terminal.emit(&event);
+                                    }
                                     // Unsupported/ill-formed screens may have no lease.
                                     let mut latest = self.latest.lock().unwrap();
                                     if hud_enabled && context.is_some() {
@@ -677,6 +705,7 @@ pub fn run(
         native_current: producer.native_current,
         latest: Mutex::new(Latest::default()),
         cache: Mutex::new(None),
+        ancient_failures: Mutex::default(),
         blocked_corpus: Mutex::new(
             blocked_corpus
                 .map(diagnostics::Corpus::new)

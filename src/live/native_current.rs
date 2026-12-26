@@ -794,6 +794,27 @@ pub(super) fn reconstruct(board: &Value, rm: &mut RunManager) -> Result<()> {
         ));
     }
     verify_character_state(board, &fight, rm.character_id)?;
+    // Regent.Forge changes the blade instance, while the seedless importer
+    // rebuilds its printed single-target spec. Never replay Forge here.
+    if fight.player_power_amount(sts2_core::PowerKind::SeekingEdge) > 0 {
+        for (row, uid) in list(board, "hand", 32)?.iter().zip(&fight.player.hand) {
+            if instinct_screens::registry_id(&row["id"]) != "SOVEREIGN_BLADE" {
+                continue;
+            }
+            let blade = fight
+                .cards
+                .iter_mut()
+                .find(|c| c.uid == *uid)
+                .ok_or_else(|| schema("missing Sovereign Blade instance"))?;
+            if blade.card_id != sts2_core::cards::CardId::SovereignBlade
+                || row["target_type"] != "AllEnemies"
+                || !list(row, "valid_target_indices", 32)?.is_empty()
+            {
+                return Err(schema("Seeking Edge and Sovereign Blade targets disagree"));
+            }
+            blade.target_type = sts2_core::cards::TargetType::AllEnemies;
+        }
+    }
     if let Some((hp, counter)) = paels_legion {
         if !fight
             .relics

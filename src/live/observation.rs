@@ -685,6 +685,14 @@ pub(super) fn sanitize_live(raw: &Value, context: Context) -> Result<Observation
         ));
     }
     if context == Context::RunOffer
+        && matches!(
+            raw["offer_source"].as_str(),
+            Some("NEOW" | "ancient" | "ancient_grid")
+        )
+    {
+        super::rewards::witness(raw)?;
+    }
+    if context == Context::RunOffer
         && (raw["capabilities"][super::rewards::CAPABILITY] != 1
             || raw["capabilities"][super::native_current::CAPABILITY]
                 != super::native_current::VERSION)
@@ -837,7 +845,7 @@ fn project(
     let choose = context == Context::CardReward && deck_choice(raw)?;
     let mut b = object(
         raw,
-        "type advice_for state_id request_id game_version mod_version player_count act act_name floor current_room run_state map surface nodes cards can_skip player hand draw_pile discard_pile exhaust_pile play_pile draw_pile_count discard_pile_count exhaust_pile_count enemies potions available_actions round room_type encounter_id allies orbs orb_capacity pets combat turn shop_slots removal_cards shop_gold can_cancel_removal removal_price rest_options rest_taken rest_cards rest_can_leave rest_can_cancel event_id event_page event_options event_trail offer_kind offer_source run_offers offered_potion",
+        "type advice_for state_id request_id game_version mod_version player_count act act_name floor current_room run_state map surface nodes cards can_skip player hand draw_pile discard_pile exhaust_pile play_pile draw_pile_count discard_pile_count exhaust_pile_count enemies potions available_actions round room_type encounter_id allies orbs orb_capacity pets combat turn shop_slots removal_cards shop_gold can_cancel_removal removal_price rest_options rest_taken rest_cards rest_can_leave rest_can_cancel event_id event_page event_options event_trail offer_kind offer_source run_offers offered_potion ancient_id",
         if choose {
             "seed seedless seedless_seed rng coop_rng combat_log capabilities brain language forecast encounter_queue event_queue source prompt_key source_model source_kind source_target_index source_upgraded"
         } else {
@@ -1055,7 +1063,7 @@ fn project(
             "rest_options rest_taken rest_cards rest_can_leave rest_can_cancel"
         }
         Context::Event => "event_id event_page event_options event_trail",
-        Context::RunOffer => "offer_kind offer_source run_offers offered_potion",
+        Context::RunOffer => "offer_kind offer_source run_offers offered_potion ancient_id",
         Context::CombatChoice => unreachable!("combat choice has a separate projection"),
     };
     b.as_object_mut().unwrap().retain(|k, _| {

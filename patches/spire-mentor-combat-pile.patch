@@ -1,10 +1,11 @@
 --- a/spire-mentor-mod/MainFile.cs
 +++ b/spire-mentor-mod/MainFile.cs
-@@ -229,6 +229,7 @@
+@@ -229,6 +229,8 @@
          ApplyPatch(typeof(SpireMindEventChanges));
          ApplyPatch(typeof(SpireMindCombatChoicePlay));
          ApplyPatch(typeof(SimScreenAdvice.SpireMindCombatChoicePress));
 +        ApplyPatch(typeof(SimScreenAdvice.SpireMindCombatPileChoicePress));
++        ApplyPatch(typeof(CardSelectContextPatch));
          BridgeServer.Instance.Start(9002);
          TaskHelper.RunSafely(SimHotkeys.InstallWhenReadyAsync());
          SimAdvisor.Instance.Prime();

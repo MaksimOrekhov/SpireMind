@@ -13,6 +13,73 @@ const MAX_RECORDS: usize = 256;
 const MAX_BYTES: usize = 2 * 1024 * 1024;
 const MAX_BLOCKERS: usize = 256;
 
+#[derive(Default)]
+pub(super) struct AncientFailures(std::collections::VecDeque<String>);
+
+impl AncientFailures {
+    // De-duplicate diagnostics only. A repeated position still needs a fresh
+    // protocol reply and must invalidate any previous advice.
+    pub(super) fn annotate(&mut self, raw: &Value, event: &mut Value) -> bool {
+        if raw["ancient_id"].is_null()
+            && !matches!(
+                raw["offer_source"].as_str(),
+                Some("ancient" | "NEOW" | "ancient_grid")
+            )
+        {
+            return true;
+        }
+        let screen = raw["offer_kind"]
+            .as_str()
+            .filter(|s| {
+                matches!(
+                    *s,
+                    "neow" | "relic" | "ancient_remove" | "ancient_upgrade" | "unsupported_grid"
+                )
+            })
+            .unwrap_or("unknown");
+        let offers=rows(&raw["run_offers"],128).iter().map(|r|json!({
+            "index":integer(&r["index"]),"id":id(&r["id"]),"deck_index":integer(&r["deck_index"]),
+            "enabled":r["enabled"].as_bool(),"lethal":r["lethal"].as_bool(),
+            "upgrade_level":integer(&r["upgrade_level"])
+        })).collect::<Vec<_>>();
+        let run = &raw["run_state"];
+        let detail = json!({"screen":screen,"ancient":id(&raw["ancient_id"]),"event_id":id(&raw["ancient_id"]),
+            "options":offers,"act":integer(&raw["act"]),"floor":integer(&raw["floor"]),
+            "character":id(&run["character"]),"ascension":integer(&run["ascension"]),
+            "hp":integer(&run["hp"]),"max_hp":integer(&run["max_hp"]),"gold":integer(&run["gold"]),
+            "adapter":"sm04.9-v1","engine":model::BUILD.as_str(),"upstream":model::REVISION});
+        let hash = format!(
+            "{:x}",
+            Sha256::digest(
+                json!([
+                    detail,
+                    event["error"],
+                    raw["game_version"],
+                    raw["mod_version"]
+                ])
+                .to_string()
+            )
+        );
+        if self.0.contains(&hash) {
+            return false;
+        }
+        if self.0.len() >= 256 {
+            self.0.pop_front();
+        }
+        self.0.push_back(hash.clone());
+        event["ancient_diagnostic"] = detail;
+        if event["observation_id"].is_null() {
+            event["observation_id"] = json!(hash);
+        }
+        for key in ["game_version", "mod_version"] {
+            if let Some(v) = raw[key].as_str().filter(|v| v.len() <= 32) {
+                event[key] = json!(v);
+            }
+        }
+        true
+    }
+}
+
 pub struct Corpus {
     dir: PathBuf,
     files: usize,

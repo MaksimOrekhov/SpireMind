@@ -117,6 +117,7 @@ internal static class SpireMindCurrent
         {
             Kind = state["offer_kind"],
             Source = state["offer_source"],
+            Ancient = state.GetValueOrDefault("ancient_id"),
             Rows = state["run_offers"],
             Potion = state.GetValueOrDefault("offered_potion"),
             Run = run,

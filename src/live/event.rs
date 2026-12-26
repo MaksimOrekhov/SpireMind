@@ -278,8 +278,40 @@ pub(super) fn bind_offer(
         )),
         _ => None,
     };
+    // The trader samples an ordered triple without replacement. Late runs
+    // can have thousands of triples. Reject synthetic candidates cheaply
+    // before constructing the complete run streams and rendering the offer.
+    let trader = if b["event_id"] == "RELIC_TRADER" {
+        let state = &rm.run_state;
+        let pool: Vec<_> = state
+            .relics
+            .iter()
+            .copied()
+            .filter(|&id| sts2_content::relics::tradable::relic_is_tradable_in(state, id))
+            .collect();
+        let mut target = Vec::new();
+        for (slot, field) in ["TopRelicOwned", "MiddleRelicOwned", "BottomRelicOwned"]
+            .iter()
+            .enumerate()
+        {
+            let row = rows
+                .iter()
+                .find(|r| r["slot"] == slot)
+                .ok_or_else(|| fail("Missing trader slot"))?;
+            let id = graft::resolve_relic_id(string(&row["terms"], field)?, state.game_version)
+                .filter(|id| pool.contains(id) && !target.contains(id))
+                .ok_or_else(|| fail("Invalid owned relic in trade"))?;
+            target.push(id);
+        }
+        Some((pool, target))
+    } else {
+        None
+    };
+    let mut shuffled = Vec::new();
     let initial = after.map(|_| rm.clone());
-    let limit = if pair.is_some() {
+    let limit = if trader.is_some() {
+        65_536
+    } else if pair.is_some() {
         20_000
     } else if after.is_some() {
         64
@@ -294,6 +326,19 @@ pub(super) fn bind_offer(
         // The pair helpers touch only named streams. Avoid constructing
         // all unrelated streams for every rejected pair.
         named.seed = n;
+        if let Some((pool, target)) = &trader {
+            shuffled.clone_from(pool);
+            named.named("RELIC_TRADER").stable_shuffle_by_for(
+                rm.run_state.game_version,
+                &mut shuffled,
+                &|a: sts2_core::RelicId, b: sts2_core::RelicId| {
+                    a.to_python_name().cmp(b.to_python_name())
+                },
+            );
+            if !shuffled.starts_with(target) {
+                continue;
+            }
+        }
         if pair.is_some_and(|(roll, target)| roll(&named) != target) {
             continue;
         }

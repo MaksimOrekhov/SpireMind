@@ -226,6 +226,12 @@ var rewardOffer = new Dictionary<string, object> { ["offer_kind"] = "relic", ["o
 string runOfferKey = SpireMindCurrent.RunOfferKey(rewardOffer, new { Floor = 14 });
 Check(SpireMindCurrent.ScreenKey("run_offer", runOfferKey, rewardOffer) == runOfferKey,
     "native offer can confirm by witness");
+rewardOffer["ancient_id"] = "DARV";
+string darvKey = SpireMindCurrent.RunOfferKey(rewardOffer, new { Floor = 14 });
+rewardOffer["ancient_id"] = "PAEL";
+Check(SpireMindCurrent.RunOfferKey(rewardOffer, new { Floor = 14 }) != darvKey,
+    "Ancient identity invalidates the previous HUD lease");
+rewardOffer.Remove("ancient_id");
 rewardOffer["run_offers"] = new[] { 22, 21, 23 };
 Check(SpireMindCurrent.RunOfferKey(rewardOffer, new { Floor = 14 }) != runOfferKey,
     "offer order change invalidates the native offer");

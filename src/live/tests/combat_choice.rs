@@ -382,6 +382,48 @@ fn combat_choice_multi_model_smoke_tracks_partial_selection_and_empty_confirmati
     }
 }
 
+#[test]
+fn seeking_edge_restores_blade_target_without_replaying_forge() {
+    use sts2_core::cards::TargetType;
+    let _scope = Scope::enter(model::BUILD);
+    let (mut original, _) = before_play_from(
+        real_opening(CharacterId::Regent),
+        CardId::SeekingEdge,
+        false,
+        false,
+    );
+    play(&mut original);
+    let fight = original.combat.as_ref().unwrap();
+    let mut raw = advisor_experiment::allchar_frame(&original, fight).unwrap();
+    let index = raw["hand"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|row| row["id"] == "SOVEREIGN_BLADE")
+        .unwrap();
+    assert_eq!(raw["hand"][index]["target_type"], "AllEnemies");
+    assert_eq!(raw["hand"][index]["playable"], true);
+    let obs = native_current::sanitize(&raw).unwrap();
+    let mut restored = engine::reconstruct(&obs).unwrap();
+    assert_eq!(
+        engine::checked_actions(&obs, &restored).unwrap().0,
+        sts2_wire::emit::legal_actions(fight)
+    );
+    let cs = restored.combat.as_mut().unwrap();
+    let uid = cs.player.hand[index];
+    cs.cards
+        .iter_mut()
+        .find(|c| c.uid == uid)
+        .unwrap()
+        .target_type = TargetType::Enemy;
+    assert_eq!(
+        engine::checked_actions(&obs, &restored).unwrap_err().code,
+        "action_coverage"
+    );
+    raw["hand"][index]["target_type"] = json!("AnyEnemy");
+    assert!(engine::reconstruct(&native_current::sanitize(&raw).unwrap()).is_err());
+}
+
 fn real_opening(character: CharacterId) -> RunManager {
     let mut run = new_run_for(641120, character, 0);
     let mut driver = Driver::new(641120);
