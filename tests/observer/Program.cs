@@ -218,6 +218,12 @@ Check(SpireMindCurrent.ScreenKey("combat_choice", combatChoiceKey, combatChoiceS
     "combat choice confirms only the witnessed position");
 Check(combatChoiceKey != SpireMindCurrent.CombatChoiceKey(101, combatChoiceScreen),
     "an identical offer from a new play retires the old choice");
+foreach (var field in new[] { "selected", "source", "can_confirm", "choice_screen", "max_select", "min_select" })
+{
+    combatChoiceScreen[field] = 1;
+    Check(combatChoiceKey != SpireMindCurrent.CombatChoiceKey(100, combatChoiceScreen), "stale " + field);
+    combatChoiceScreen.Remove(field);
+}
 combatChoiceScreen["cards"] = new[] { 16 };
 Check(combatChoiceKey != SpireMindCurrent.CombatChoiceKey(100, combatChoiceScreen), "a changed offer retires the old choice");
 Check(SpireMindCurrent.ScreenKey("combat_choice", combatChoiceKey, new()) is null, "closed combat choice cannot confirm");

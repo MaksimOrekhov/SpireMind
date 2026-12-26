@@ -40,7 +40,11 @@ fn before_play_from(
         + 1;
     let tracked = [
         source,
-        CardId::StrikeIronclad,
+        if source == CardId::HandTrick {
+            CardId::ShrugItOff
+        } else {
+            CardId::StrikeIronclad
+        },
         CardId::StrikeIronclad,
         CardId::DefendIronclad,
     ]
@@ -108,6 +112,24 @@ fn observed_play(
                 .cloned(),
         );
     }
+    if matches!(kind, "draw" | "draw_type" | "dive" | "soul") {
+        let mut pool = fight.player.draw.clone();
+        for row in before["draw_pile"]["cards"].as_array_mut().unwrap() {
+            let i = pool
+                .iter()
+                .position(|u| {
+                    sts2_core::card_by_uid(&fight.cards, *u)
+                        .unwrap()
+                        .card_id
+                        .to_python_name()
+                        == row["id"]
+                })
+                .unwrap();
+            row["instance_id"] = json!(u64::from(pool.remove(i).get()) + 1);
+            row["name"] = row["id"].clone();
+            candidates.push(row.clone());
+        }
+    }
     let target_index = target.map(|uid| {
         fight
             .enemy_uids
@@ -142,6 +164,9 @@ fn observed_pending(
         .rev()
         .enumerate()
         .map(|(index, option)| {
+            if option.card_uid.is_none(){
+                return json!({"index":index,"id":option.card_id.to_python_name(),"name":"Generated","instance_id":9000+index,"upgrade_level":u8::from(option.upgraded)});
+            }
             let found = candidates
                 .iter()
                 .find(|row| row["instance_id"] == u64::from(option.card_uid.unwrap().get()) + 1)
@@ -168,7 +193,7 @@ fn observed_pending(
             "spiremind_allchar":1},
         "source":source,
         "choice_kind":kind, "min_select":pc.min_select,"max_select":pc.max_select,"selected_count":0,"can_cancel":false,
-        "selected":[],"can_confirm":pc.min_select == 0,
+        "selected":[],"can_confirm":pc.can_skip,
         "cards":cards, "current":{"hand":fight.player.hand.iter().map(|uid| u64::from(uid.get()) + 1).collect::<Vec<_>>(),
             "draw_count":fight.player.draw.len(),"discard_count":fight.player.discard.len(),"exhaust_count":fight.player.exhaust.len(),
             "enemies":enemies,"hp":player.current_hp,"block":player.block,"energy":fight.player.energy,"stars":fight.player.stars,
@@ -179,15 +204,30 @@ fn observed_pending(
 }
 
 fn mittens(hero: CharacterId) -> (Value, RunManager) {
+    start_relic(hero, false)
+}
+
+fn start_relic(hero: CharacterId, chip: bool) -> (Value, RunManager) {
     let mut run = new_run_for(641120, hero, 1);
-    run.run_state.relics.push(sts2_core::RelicId::ToastyMittens);
+    run.run_state.relics.push(if chip {
+        sts2_core::RelicId::GamblingChip
+    } else {
+        sts2_core::RelicId::ToastyMittens
+    });
     let mut driver = Driver::new(641120);
     for _ in 0..40 {
         let next = driver.peek(&mut run);
         if let Some(fight) = run.combat.as_ref()
             && let Some(pending) = &fight.pending_choice
         {
-            assert_eq!(pending.kind, sts2_core::ChoiceKind::ExhaustFromHand);
+            assert_eq!(
+                pending.kind,
+                if chip {
+                    sts2_core::ChoiceKind::DiscardFromHandAndDraw
+                } else {
+                    sts2_core::ChoiceKind::ExhaustFromHand
+                }
+            );
             // BuildCombatState describes the board independently of the prompt.
             let mut board = fight.clone();
             board.pending_choice = None;
@@ -197,9 +237,13 @@ fn mittens(hero: CharacterId) -> (Value, RunManager) {
             return observed_pending(
                 &run,
                 before,
-                json!({"kind":"relic","id":"TOASTY_MITTENS","method":"FromHand","prompt":"TO_EXHAUST"}),
+                if chip {
+                    json!({"kind":"relic","id":"GAMBLING_CHIP","method":"FromHand","prompt":"GAMBLING_CHIP.selectionScreenPrompt"})
+                } else {
+                    json!({"kind":"relic","id":"TOASTY_MITTENS","method":"FromHand","prompt":"TO_EXHAUST"})
+                },
                 &hand,
-                "exhaust",
+                if chip { "cycle" } else { "exhaust" },
                 2,
             );
         }
@@ -449,6 +493,67 @@ fn combat_choice_expanded_model_smoke_uses_hand_and_visible_pile_sources() {
     for (hero, source, kind, discard, targeted) in [
         (
             CharacterId::Ironclad,
+            CardId::SeekerStrike,
+            "draw_type",
+            false,
+            true,
+        ),
+        (CharacterId::Regent, CardId::Charge, "dive", false, false),
+        (CharacterId::Ironclad, CardId::Wish, "draw", false, false),
+        (
+            CharacterId::Necrobinder,
+            CardId::Seance,
+            "soul",
+            false,
+            false,
+        ),
+        (
+            CharacterId::Ironclad,
+            CardId::NeowsFury,
+            "return",
+            true,
+            true,
+        ),
+        (CharacterId::Defect, CardId::Dredge, "return", true, false),
+        (
+            CharacterId::Silent,
+            CardId::Nightmare,
+            "clone",
+            false,
+            false,
+        ),
+        (CharacterId::Silent, CardId::HandTrick, "sly", false, false),
+        (
+            CharacterId::Necrobinder,
+            CardId::SculptingStrike,
+            "ethereal",
+            false,
+            true,
+        ),
+        (
+            CharacterId::Necrobinder,
+            CardId::Transfigure,
+            "transfigure",
+            false,
+            false,
+        ),
+        (
+            CharacterId::Defect,
+            CardId::Scavenge,
+            "exhaust",
+            false,
+            false,
+        ),
+        (CharacterId::Regent, CardId::Begone, "strike", false, false),
+        (
+            CharacterId::Regent,
+            CardId::Guards,
+            "sacrifice",
+            false,
+            false,
+        ),
+        (
+            CharacterId::Ironclad,
             CardId::Brand,
             "exhaust",
             false,
@@ -492,7 +597,19 @@ fn combat_choice_expanded_model_smoke_uses_hand_and_visible_pile_sources() {
         ),
     ] {
         let (mut run, _) = before_play_from(real_opening(hero), source, false, discard);
-        let (raw, mut oracle) = observed_play(&mut run, kind, discard, targeted, 2);
+        eprintln!("{hero:?} {source:?}");
+        if source == CardId::Dredge {
+            let f = run.combat.as_mut().unwrap();
+            let uid = f.player.draw.pop().unwrap();
+            f.player.discard.push(uid);
+        }
+        let (mut raw, mut oracle) = observed_play(&mut run, kind, discard, targeted, 2);
+        if source == CardId::SeekerStrike {
+            raw["cards"].as_array_mut().unwrap().reverse();
+            for (i, c) in raw["cards"].as_array_mut().unwrap().iter_mut().enumerate() {
+                c["index"] = json!(i);
+            }
+        }
         let obs = combat_choice::sanitize(&raw).unwrap();
         let net = models.selected(hero).unwrap();
         let (mut candidate, _, _) = combat_choice::prepare(&obs)
@@ -745,5 +862,339 @@ fn combat_choice_model_smoke_wire_matches_native_pending_choices() {
                     .unwrap()
             )
         );
+    }
+}
+
+#[test]
+#[ignore = "requires original checkpoints"]
+fn combat_choice_generated_model_smoke() {
+    let _scope = Scope::enter(model::BUILD);
+    let mut models = model::LiveModels::new(model::load(&model::default_weights()).unwrap(), None);
+    for hero in [
+        CharacterId::Ironclad,
+        CharacterId::Silent,
+        CharacterId::Regent,
+        CharacterId::Necrobinder,
+        CharacterId::Defect,
+    ] {
+        let net = models.selected(hero).unwrap();
+        for (card, kind, upgraded) in [
+            (CardId::Discovery, "generated_free", false),
+            (CardId::Quasar, "generated", false),
+            (CardId::Quasar, "generated", true),
+            (CardId::Splash, "generated_free", false),
+            (CardId::Splash, "generated_free", true),
+        ] {
+            let (mut original, _) = before_play_from(real_opening(hero), card, upgraded, false);
+            if card == CardId::Quasar {
+                if hero != CharacterId::Regent {
+                    continue;
+                }
+                original.combat.as_mut().unwrap().player.stars = 5;
+            }
+            let (mut raw, mut oracle) = observed_play(&mut original, kind, false, false, 2);
+            raw["cards"].as_array_mut().unwrap().reverse();
+            for (i, c) in raw["cards"].as_array_mut().unwrap().iter_mut().enumerate() {
+                c["index"] = json!(i);
+            }
+            check_choice_parity(net, &raw, &mut oracle);
+        }
+    }
+}
+
+fn check_choice_parity(net: &sts2_e2e::net::E2eNet, raw: &Value, oracle: &mut RunManager) {
+    let obs = combat_choice::sanitize(raw).unwrap();
+    let (mut candidate, _, legal) = combat_choice::prepare(&obs).unwrap();
+    if raw["choice_kind"] == "generated_free" || raw["choice_kind"] == "generated" {
+        assert_eq!(legal.len(), 4);
+    }
+    let Next::Decision(expected) = Driver::new(0).peek(oracle) else {
+        panic!()
+    };
+    let Next::Decision(actual) = Driver::new(0).peek(&mut candidate) else {
+        panic!()
+    };
+    assert_eq!(actual.actions, expected.actions);
+    assert_eq!(actual.classes, expected.classes);
+    let a = model::observed_combat_row(net, &actual, &candidate).unwrap();
+    let b = model::observed_combat_row(net, &expected, oracle).unwrap();
+    let diff = crate::live::compatibility::different_token_fields(&a, &b);
+    assert!(a == b, "source={} fields={diff:?}", raw["source"]["id"]);
+    assert_eq!(
+        model::forward(net, &actual, &a).unwrap().0,
+        model::forward(net, &expected, &b).unwrap().0
+    );
+    if !matches!(
+        raw["choice_kind"].as_str(),
+        Some("generated" | "generated_free")
+    ) {
+        return;
+    }
+    for key in ["can_confirm", "cards"] {
+        let mut bad = raw.clone();
+        bad[key] = if key == "cards" {
+            json!([])
+        } else {
+            json!(false)
+        };
+        assert!(combat_choice::sanitize(&bad).is_err());
+    }
+}
+
+#[test]
+fn potion_choice_preserves_slot_and_visible_options() {
+    let _scope = Scope::enter(model::BUILD);
+    for id in [
+        "POWER_POTION",
+        "ATTACK_POTION",
+        "SKILL_POTION",
+        "COLORLESS_POTION",
+    ] {
+        let mut before = native_board();
+        before["state_id"] = json!(101);
+        before["potions"] = json!([{"slot":0,"empty":true},{"slot":1,"id":id,"name":"Potion","empty":false,"usage":"CombatOnly","target_type":"AnyPlayer","requires_target":false,"can_use":true}]);
+        before["run_state"]["potions"] = before["potions"].clone();
+        before["run_state"]["potion_slot_count"] = json!(2);
+        before["available_actions"] = json!(["PLAY", "END_TURN", "POTION"]);
+        let obs = native_current::sanitize(&before).unwrap();
+        let mut original = engine::reconstruct(&obs).unwrap();
+        let _ = original.take_action(RunAction::DrinkPotion {
+            potion_slot: 0,
+            target: None,
+        });
+        let (mut raw, _) = observed_pending(
+            &original,
+            before,
+            json!({"kind":"potion","id":id,"slot":1}),
+            &[],
+            "generated_free",
+            2,
+        );
+        raw["current"]["hand"] = json!(
+            raw["before"]["hand"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| &r["instance_id"])
+                .collect::<Vec<_>>()
+        );
+        let obs = combat_choice::sanitize(&raw).unwrap();
+        let (run, _, legal) = combat_choice::prepare(&obs).unwrap();
+        assert_eq!(legal.len(), 4);
+        assert!(run.combat.unwrap().player.potions.is_empty());
+        raw["source"]["slot"] = json!(0);
+        assert!(combat_choice::sanitize(&raw).is_err());
+    }
+}
+
+#[test]
+fn choice_diagnostic_filters_and_deduplicates_without_reusing_advice() {
+    let mut failures = crate::live::diagnostics::AncientFailures::default();
+    let mut raw = json!({"advice_for":"combat_choice","choice_screen":"NPlayerHand","source":{"id":"PURITY"},
+        "cards":[{"index":0,"id":"BASH","instance_id":88,"future":"secret"}],"selected":[],
+        "run_state":{"character":"IRONCLAD","rng":"secret"},"min_select":0,"max_select":3,"state_id":1});
+    let mut e = json!({"error":{"code":"combat_choice_observation"}});
+    assert!(failures.annotate(&raw, &mut e));
+    assert_eq!(e["combat_choice_diagnostic"]["source"], "PURITY");
+    assert!(e["observation_id"].is_string());
+    assert!(!e.to_string().contains("secret"));
+    raw["state_id"] = json!(2);
+    assert!(!failures.annotate(&raw, &mut e));
+    raw["selected"] = json!([88]);
+    assert!(failures.annotate(&raw, &mut e));
+}
+
+#[test]
+#[ignore = "requires original checkpoints"]
+fn combat_choice_duplicate_model_smoke_uses_driver_representative() {
+    let _scope = Scope::enter(model::BUILD);
+    let mut run = before_play_from(
+        real_opening(CharacterId::Silent),
+        CardId::Survivor,
+        false,
+        false,
+    )
+    .0;
+    run.combat.as_mut().unwrap().player.hand.pop();
+    let (raw, mut oracle) = observed_play(&mut run, "discard", false, false, 2);
+    let Next::Forced(step) = Driver::new(0).peek(&mut oracle) else {
+        panic!()
+    };
+    let mut models = model::LiveModels::new(model::load(&model::default_weights()).unwrap(), None);
+    let obs = combat_choice::sanitize(&raw).unwrap();
+    let result =
+        combat_choice::advise(models.selected(CharacterId::Silent).unwrap(), &obs).unwrap();
+    assert_eq!(result["status"], "forced");
+    let i = result["forced_action_id"].as_u64().unwrap() as usize;
+    let (_, rows, legal) = combat_choice::prepare(&obs).unwrap();
+    assert_eq!(combat_to_rm(&rows[i]).unwrap(), step.action);
+    assert_ne!(
+        legal[0]["action"]["instance_id"],
+        legal[1]["action"]["instance_id"]
+    );
+}
+
+#[test]
+fn full_manual_choice_stops_before_resolution() {
+    let _scope = Scope::enter(model::BUILD);
+    let mut run = before_play_from(
+        real_opening(CharacterId::Silent),
+        CardId::HiddenDaggers,
+        false,
+        false,
+    )
+    .0;
+    let (mut raw, _) = observed_play(&mut run, "discard", false, false, 2);
+    for _ in 0..2 {
+        let card = raw["cards"].as_array_mut().unwrap().pop().unwrap();
+        raw["selected"]
+            .as_array_mut()
+            .unwrap()
+            .push(card["instance_id"].clone());
+    }
+    raw["selected_count"] = json!(2);
+    assert!(combat_choice::sanitize(&raw).is_err());
+    raw["can_confirm"] = json!(true);
+    let obs = combat_choice::sanitize(&raw).unwrap();
+    let (candidate, _, legal) = combat_choice::prepare(&obs).unwrap();
+    assert_eq!(legal.len(), 1);
+    assert_eq!(legal[0]["action"]["kind"], "combat_choice_confirm");
+    assert!(candidate.combat.unwrap().pending_choice.is_some());
+    raw["can_cancel"] = json!(true);
+    assert!(combat_choice::sanitize(&raw).is_err());
+}
+
+#[test]
+#[ignore = "requires original checkpoints"]
+fn combat_choice_potion_model_smoke() {
+    let _scope = Scope::enter(model::BUILD);
+    let net = model::load(&model::default_weights()).unwrap();
+    for (id, kind) in [
+        ("POWER_POTION", "generated_free"),
+        ("ATTACK_POTION", "generated_free"),
+        ("SKILL_POTION", "generated_free"),
+        ("COLORLESS_POTION", "generated_free"),
+        ("GAMBLERS_BREW", "cycle"),
+        ("TOUCH_OF_INSANITY", "free"),
+        ("DROPLET_OF_PRECOGNITION", "draw_type"),
+        ("LIQUID_MEMORIES", "return_free"),
+    ] {
+        eprintln!("checking {id}");
+        let mut template = real_opening(CharacterId::Ironclad);
+        if kind == "return_free" {
+            let f = template.combat.as_mut().unwrap();
+            for _ in 0..3 {
+                f.player.discard.push(f.player.hand.pop().unwrap());
+            }
+        }
+        let mut before =
+            advisor_experiment::allchar_frame(&template, template.combat.as_ref().unwrap())
+                .unwrap();
+        before["state_id"] = json!(101);
+        before["potions"] = json!([{"slot":0,"empty":true},{"slot":1,"id":id,"name":"Potion","empty":false,"usage":"CombatOnly","target_type":"AnyPlayer","requires_target":false,"can_use":true}]);
+        before["run_state"]["potions"] = before["potions"].clone();
+        before["run_state"]["potion_slot_count"] = json!(2);
+        before["available_actions"] = json!(["PLAY", "END_TURN", "POTION"]);
+        let obs = native_current::sanitize(&before).unwrap();
+        let mut original = engine::reconstruct(&obs).unwrap();
+        let f = original.combat.as_ref().unwrap();
+        let mut candidates = Vec::new();
+        for (pile, ids) in [
+            ("hand", f.player.hand.as_slice()),
+            ("draw_pile", f.player.draw.as_slice()),
+            ("discard_pile", f.player.discard.as_slice()),
+        ] {
+            let cards = if pile == "hand" {
+                &mut before[pile]
+            } else {
+                &mut before[pile]["cards"]
+            };
+            for (r, uid) in cards.as_array_mut().unwrap().iter_mut().zip(ids) {
+                r["instance_id"] = json!(u64::from(uid.get()) + 1);
+                r["name"] = r["id"].clone();
+                candidates.push(r.clone());
+            }
+        }
+        let _ = original.take_action(RunAction::DrinkPotion {
+            potion_slot: 0,
+            target: None,
+        });
+        let (mut raw, mut oracle) = observed_pending(
+            &original,
+            before,
+            json!({"kind":"potion","id":id,"slot":1}),
+            &candidates,
+            kind,
+            2,
+        );
+        if kind == "generated_free" {
+            raw["cards"].as_array_mut().unwrap().reverse();
+            for (i, c) in raw["cards"].as_array_mut().unwrap().iter_mut().enumerate() {
+                c["index"] = json!(i);
+            }
+        }
+        check_choice_parity(&net, &raw, &mut oracle);
+    }
+}
+
+#[test]
+#[ignore = "requires original checkpoints"]
+fn combat_choice_trigger_model_smoke() {
+    let _scope = Scope::enter(model::BUILD);
+    let mut models = model::LiveModels::new(model::load(&model::default_weights()).unwrap(), None);
+    let (raw, mut chip) = start_relic(CharacterId::Ironclad, true);
+    check_choice_parity(
+        models.selected(CharacterId::Ironclad).unwrap(),
+        &raw,
+        &mut chip,
+    );
+}
+#[test]
+#[ignore = "requires original checkpoints"]
+fn combat_choice_power_model_smoke() {
+    let _scope = Scope::enter(model::BUILD);
+    let mut models = model::LiveModels::new(model::load(&model::default_weights()).unwrap(), None);
+    for (hero, power, id, prompt, kind) in [
+        (
+            CharacterId::Silent,
+            sts2_core::PowerKind::ToolsOfTheTrade,
+            "TOOLS_OF_THE_TRADE",
+            "TO_DISCARD",
+            "discard",
+        ),
+        (
+            CharacterId::Ironclad,
+            sts2_core::PowerKind::Tyranny,
+            "TYRANNY",
+            "TO_EXHAUST",
+            "exhaust",
+        ),
+    ] {
+        let mut run = real_opening(hero);
+        let f = run.combat.as_mut().unwrap();
+        let player = f.player.creature_uid.unwrap();
+        sts2_core::card_effects::apply_power_to_creature(f, player, power, 2);
+        let _ = run.take_action(RunAction::EndTurn);
+        let mut board = run.combat.as_ref().unwrap().clone();
+        assert_eq!(board.pending_choice.take().unwrap().min_select, 2);
+        // Same visibility profile as compatibility::compare. After enemy
+        // damage RunManager retains pre-combat HP until combat exit, whereas
+        // the game envelope always reads the current player creature.
+        run.run_state.current_hp = board.player.current_hp;
+        run.run_state.max_hp = board.player.max_hp;
+        let mut before = advisor_experiment::allchar_frame(&run, &board).unwrap();
+        before["state_id"] = json!(101);
+        let hand = before["hand"].as_array().unwrap().clone();
+        let (mut raw, mut oracle) = observed_pending(
+            &run,
+            before,
+            json!({"kind":"power","id":id,"method":"FromHand","prompt":prompt}),
+            &hand,
+            kind,
+            2,
+        );
+        check_choice_parity(models.selected(hero).unwrap(), &raw, &mut oracle);
+        raw["max_select"] = json!(1);
+        assert!(combat_choice::sanitize(&raw).is_err());
     }
 }

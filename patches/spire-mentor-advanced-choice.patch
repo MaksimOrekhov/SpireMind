@@ -1,0 +1,37 @@
+--- a/spire-mentor-mod/MainFile.cs
++++ b/spire-mentor-mod/MainFile.cs
+@@ -228,6 +228,10 @@
+         ApplyPatch(typeof(SpireMindSmithSelection));
+         ApplyPatch(typeof(SpireMindEventChanges));
+         ApplyPatch(typeof(SpireMindCombatChoicePlay));
++        ApplyPatch(typeof(SpireMindPotionQueue));
++        ApplyPatch(typeof(SpireMindPotionChoice));
++        ApplyPatch(typeof(CardSelectContextNoPrefsPatch));
++        ApplyPatch(typeof(SimScreenAdvice.GeneratedSelectionPress));
+         ApplyPatch(typeof(SimScreenAdvice.SpireMindCombatChoicePress));
+         ApplyPatch(typeof(SimScreenAdvice.SpireMindCombatPileChoicePress));
+         ApplyPatch(typeof(CardSelectContextPatch));
+--- a/spire-mentor-mod/SimScreenAdvice.cs
++++ b/spire-mentor-mod/SimScreenAdvice.cs
+@@ -233,7 +233,11 @@
+             return Try(() => top switch
+             {
+                 NCardRewardSelectionScreen reward => DescribeCardReward(reward),
+-                NChooseACardSelectionScreen choose => DescribeChooseACard(choose),
++                NChooseACardSelectionScreen choose => SpireMindCurrentSchema.HudEnabled && MegaCrit.Sts2.Core.Combat.CombatManager.Instance.IsInProgress
++                    ? DescribeGenerated(choose, mapWitnessOnly) ?? UnsupportedChoice(choose)
++                    : DescribeChooseACard(choose),
++                NCombatPileCardSelectScreen pile when SpireMindCurrentSchema.HudEnabled =>
++                    DescribeObservedCombatPileChoice(pile, mapWitnessOnly) ?? UnsupportedChoice(pile),
+                 NCardGridSelectionScreen grid => (SpireMindCurrentSchema.HudEnabled
+                     ? DescribeObservedCombatPileChoice(grid, mapWitnessOnly) ?? DescribeObservedShopRemoval(grid, mapWitnessOnly) ??
+                     DescribeObservedSmith(grid, mapWitnessOnly) ?? DescribeAncientGrid(grid, mapWitnessOnly) : null) ?? DescribeCardSelect(grid),
+@@ -255,7 +259,7 @@
+         // (`NOverlayStack.Instance.ScreenCount > 0`, NPlayerHand.
+         // OnHolderPressed), so a stacked screen genuinely outranks it.
+         SimScreenDecision? handSelect = Try(() => SpireMindCurrentSchema.HudEnabled
+-            ? DescribeObservedCombatChoice(mapWitnessOnly) : DescribeHandSelect(), nameof(DescribeHandSelect));
++            ? DescribeObservedCombatChoice(mapWitnessOnly) ?? UnsupportedHandChoice() : DescribeHandSelect(), nameof(DescribeHandSelect));
+         if (handSelect != null)
+         {
+             return handSelect;
