@@ -30,21 +30,31 @@ internal static partial class SimScreenAdvice
     internal static bool IsSpireMindCombatChoiceActive(NPlayerHand hand) =>
         hand is { CurrentMode: NPlayerHand.Mode.UpgradeSelect or NPlayerHand.Mode.SimpleSelect } &&
         GodotObject.IsInstanceValid(hand) && hand.IsVisibleInTree() &&
-        (SpireMindCombatChoicePlay.Current() != null || IsMittensPrompt(hand));
+        (SpireMindCombatChoicePlay.Current() != null || IsTurnStartPrompt(hand));
 
     // The pinned game awaits CardSelectCmd.FromHand in AfterPlayerTurnStart.
     // A TO_EXHAUST prompt alone also matches several cards and powers.
-    private static bool IsMittensPrompt(NPlayerHand hand)
+    private static bool IsTurnStartPrompt(NPlayerHand hand)
     {
         if (hand.CurrentMode != NPlayerHand.Mode.SimpleSelect || !CombatManager.Instance.IsInProgress ||
             CombatChoicePrefs?.GetValue(hand) is not CardSelectorPrefs prefs ||
             CombatChoiceSelected?.GetValue(hand) is not System.Collections.IEnumerable selected ||
-            selected.Cast<object>().Any() || SimCardSelectContext.ChoiceContext == null ||
+            SimCardSelectContext.ChoiceContext == null ||
             SimCardSelectContext.ChoicePlayer is not { PlayerCombatState: { } pcs } player ||
             !SpireMindCurrent.IsSettled(pcs.PlayPile.Cards.Count) || pcs.Hand.Cards.Count < 2)
             return false;
         var (method, prompt, source, cancelable) = SimCardSelectContext.Peek();
-        return SpireMindCurrent.MittensPrompt(method, prompt, source, SimCardSelectContext.SourceKind,
+        if (method != "FromHand" || prompt != prefs.Prompt.LocEntryKey || cancelable != false || prefs.Cancelable)
+            return false;
+        if (SimCardSelectContext.SourceKind == "power" &&
+            source is "TYRANNY" or "TYRANNY_POWER" or "TOOLS_OF_THE_TRADE" or "TOOLS_OF_THE_TRADE_POWER")
+            return prompt == (source.StartsWith("TYRANNY", StringComparison.Ordinal) ? "TO_EXHAUST" : "TO_DISCARD") &&
+                prefs.MinSelect > 0 && prefs.MaxSelect == prefs.MinSelect && pcs.Hand.Cards.Count > prefs.MaxSelect &&
+                player.Creature.Powers.Any(p => p.Id.Entry == source && p.Amount == prefs.MinSelect);
+        if (source == "GAMBLING_CHIP" && SimCardSelectContext.SourceKind == "relic")
+            return prompt == "GAMBLING_CHIP.selectionScreenPrompt" && prefs.MinSelect == 0 &&
+                prefs.MaxSelect >= pcs.Hand.Cards.Count && player.Relics.Any(r => r.Id.Entry == source);
+        return !selected.Cast<object>().Any() && SpireMindCurrent.MittensPrompt(method, prompt, source, SimCardSelectContext.SourceKind,
             cancelable, prefs.Prompt.LocEntryKey, prefs.MinSelect, prefs.MaxSelect, prefs.Cancelable) &&
             player.Relics.Any(r => r.Id.Entry == source);
     }
@@ -61,18 +71,18 @@ internal static partial class SimScreenAdvice
         var pending = SpireMindCombatChoicePlay.Current();
         if (pending == null)
         {
-            if (!IsMittensPrompt(hand)) return null;
+            if (!IsTurnStartPrompt(hand)) return null;
         }
         else if (pending.Contract.Pile != "hand" ||
-            prefs.MinSelect != pending.Contract.Minimum || prefs.MaxSelect != pending.Contract.Maximum(pending.Upgrade) ||
+            !pending.Contract.Matches(prefs, pending.Upgrade, pending.HandSize) ||
             (pending.Contract.Kind == "upgrade") != (hand.CurrentMode == NPlayerHand.Mode.UpgradeSelect) ||
             prefs.Prompt.LocEntryKey != pending.Contract.Prompt)
             return null;
         var picked = selected.Cast<CardModel>().ToArray();
-        if (picked.Length >= prefs.MaxSelect || (picked.Length > 0 && selected is not IList<CardModel>))
+        if (picked.Length > prefs.MaxSelect || (picked.Length > 0 && selected is not IList<CardModel>))
             return null;
         var confirm = HandConfirmButton(hand);
-        bool canConfirm = prefs.MaxSelect > 1 && confirm is { IsEnabled: true } && confirm.IsVisibleInTree();
+        bool canConfirm = (prefs.MinSelect == 0 || prefs.MaxSelect > 1) && confirm is { IsEnabled: true } && confirm.IsVisibleInTree();
         var filter = CombatChoiceFilter.GetValue(hand) as Func<CardModel, bool>;
         if (filter == null && pending?.Contract.Kind is "upgrade" or "retain")
             return null;
@@ -88,12 +98,91 @@ internal static partial class SimScreenAdvice
         if (screen is not NCombatPileCardSelectScreen ||
             SpireMindCombatChoicePlay.Current() is not { } pending || pending.Contract.Pile == "hand" ||
             ObservedSelectionPrefs(screen) is not { } prefs || prefs.Prompt.LocEntryKey != pending.Contract.Prompt ||
-            prefs.MinSelect != 1 || prefs.MaxSelect != 1 || prefs.Cancelable || SelectedCount(screen) != 0 ||
+            !pending.Contract.Matches(prefs, pending.Upgrade, pending.HandSize) || prefs.Cancelable ||
+            SelectedCards(screen) is not { } selected || selected.Count > prefs.MaxSelect ||
             DeckChoiceCards?.GetValue(screen) is not IEnumerable<CardModel> offered)
             return null;
         var holders = SelectableHolders(screen).Where(holder => holder.IsVisibleInTree()).ToArray();
-        return BuildObservedCombatChoice(screen, pending, offered.Select(card =>
-            (card, (Control?)holders.FirstOrDefault(holder => ReferenceEquals(holder.CardModel, card)))), witnessOnly);
+        // The game tracks a set. A single pick has unambiguous order; for
+        // longer selections use the click witness, never HashSet iteration.
+        var picked = pending.OrderedSelection(selected);
+        if (picked == null) return null;
+        return BuildObservedCombatChoice(screen, pending, offered.Where(c => !selected.Contains(c)).Select(card =>
+            (card, (Control?)holders.FirstOrDefault(holder => ReferenceEquals(holder.CardModel, card)))), witnessOnly,
+            picked, PendingConfirm(screen));
+    }
+
+    private static SimScreenDecision? DescribeGenerated(NChooseACardSelectionScreen screen, bool witnessOnly)
+    {
+        if (SpireMindCombatChoicePlay.Current() is not { Contract.Pile: "generated" } pending ||
+            SkipButton(screen) is not { IsEnabled: true } skip ||
+            SimCardSelectContext.Peek() is not ("FromChooseACardScreen", _, var source, true) ||
+            source != pending.Id || SimCardSelectContext.SourceKind != (pending.Contract.Potion ? "potion" : "card"))
+            return null;
+        var holders = CardRowHolders(screen, typeof(NChooseACardSelectionScreen), fallbackScreen: screen);
+        if (holders.Count != 3 || holders.Any(h => !h.IsVisibleInTree() || h.CardModel is not
+                { CurrentUpgradeLevel: 0 or 1, Enchantment: null, Affliction: null })) return null;
+        return BuildObservedCombatChoice(screen, pending, holders.Select(h => (h.CardModel!, (Control?)h)),
+            witnessOnly, confirm: skip);
+    }
+
+    [HarmonyPatch]
+    internal static class GeneratedSelectionPress
+    {
+        private static IEnumerable<MethodBase> TargetMethods()
+        {
+            yield return AccessTools.Method(typeof(NPlayerHand), "OnSelectModeConfirmButtonPressed");
+            yield return AccessTools.Method(typeof(NChooseACardSelectionScreen), "SelectHolder");
+            yield return AccessTools.Method(typeof(NChooseACardSelectionScreen), "OnSkipButtonReleased");
+        }
+
+        [HarmonyPrefix]
+        private static void Prefix() => SimAdvisor.Instance.OnSpireMindObservedScreenChange();
+    }
+
+    private static SimScreenDecision? UnsupportedHandChoice() =>
+        NPlayerHand.Instance is { CurrentMode: NPlayerHand.Mode.UpgradeSelect or NPlayerHand.Mode.SimpleSelect } hand &&
+        GodotObject.IsInstanceValid(hand) && hand.IsVisibleInTree() ? UnsupportedChoice(hand) : null;
+
+    // Diagnostic-only frames deliberately lack a pre-action board.
+    private static SimScreenDecision? UnsupportedChoice(CanvasItem screen)
+    {
+        if (!CombatManager.Instance.IsInProgress || SimMp.PlayerCount != 1 ||
+            RunManager.Instance.DebugOnlyGetState() is not { } run || LocalContext.GetMe(run) is not { } me)
+            return null;
+        var pending = SpireMindCombatChoicePlay.Current();
+        var (_, _, source, _) = SimCardSelectContext.Peek();
+        CardSelectorPrefs? prefs = screen switch
+        {
+            NPlayerHand hand => CombatChoicePrefs?.GetValue(hand) as CardSelectorPrefs?,
+            NCardGridSelectionScreen grid => ObservedSelectionPrefs(grid),
+            _ => null,
+        };
+        IEnumerable<CardModel?> available = screen switch
+        {
+            NPlayerHand hand => hand.ActiveHolders.Select(h => h.CardNode?.Model),
+            NCardGridSelectionScreen grid => SelectableHolders(grid).Select(h => h.CardModel),
+            NChooseACardSelectionScreen choose => CardRowHolders(choose, typeof(NChooseACardSelectionScreen),
+                fallbackScreen: choose).Select(h => h.CardModel),
+            _ => Array.Empty<CardModel>(),
+        };
+        var options = available.OfType<CardModel>().Take(128).Select((c,i) =>
+            new { index=i, id=c.Id.Entry, instance_id=SpireMindCurrent.HandInstance(c), upgrade_level=c.CurrentUpgradeLevel }).ToArray();
+        var state = new Dictionary<string, object>
+        {
+            ["type"]="combat_choice", ["choice_version"]=2, ["cards"]=options,
+            ["choice_screen"]=screen.GetType().Name,
+            ["source"]=new { id=pending?.Id ?? source, kind=pending == null ? SimCardSelectContext.SourceKind :
+                pending.Contract.Potion ? "potion" : "card" },
+            ["min_select"]=prefs?.MinSelect ?? (screen is NChooseACardSelectionScreen ? 1 : -1),
+            ["max_select"]=prefs?.MaxSelect ?? (screen is NChooseACardSelectionScreen ? 1 : -1),
+            ["can_cancel"]=prefs?.Cancelable!, ["current"]=new { hero=me.Character.Id.Entry },
+            ["choice_failure"]=pending == null ? "missing_source_witness" : "screen_or_feature_mismatch",
+        };
+        var signature = SpireMindCurrent.CombatChoiceKey(pending?.StateId ?? 0, state);
+        SimStateExtractor.ApplyEnvelope(state, run, me, nativeCurrent: true);
+        return new SimScreenDecision { AdviceFor="combat_choice", Screen=screen, ScreenName=screen.GetType().Name,
+            OptionCount=options.Length, State=state, Signature=signature };
     }
 
     private static SimScreenDecision? BuildObservedCombatChoice(CanvasItem screen, SpireMindCombatChoicePlay.Witness? pending,
@@ -125,39 +214,50 @@ internal static partial class SimScreenAdvice
             nodes.Add(holder);
             labels.Add(card.Title);
         }
-        if (offers.Count == 0)
+        if (offers.Count == 0 && confirm == null)
             return null;
         JsonObject before;
         object source;
+        string? turnKind = null;
+        int turnMin = 1, turnMax = 1;
         if (pending == null)
         {
-            if (screen is not NPlayerHand || SimMp.PlayerCount != 1 ||
+            if (screen is not NPlayerHand turnHand || !IsTurnStartPrompt(turnHand) ||
+                CombatChoicePrefs?.GetValue(turnHand) is not CardSelectorPrefs turnPrefs || SimMp.PlayerCount != 1 ||
                 !ReferenceEquals(SimCardSelectContext.ChoicePlayer, player) ||
-                run.CurrentMapCoord == null || offers.Count != pcs.Hand.Cards.Count ||
+                run.CurrentMapCoord == null || offers.Count + (picked?.Count ?? 0) != pcs.Hand.Cards.Count ||
                 !pcs.Hand.Cards.Select(SpireMindCurrent.HandInstance).ToHashSet().SetEquals(
-                    offers.Select(o => (long)o["instance_id"]!)) ||
+                    offers.Select(o => (long)o["instance_id"]!).Concat((picked ?? Array.Empty<CardModel>()).Select(SpireMindCurrent.HandInstance))) ||
                 SimCombatHandler.BuildCombatState(player, nativeCurrent: true, stamp: !witnessOnly) is not { } frame)
                 return null;
             frame["type"] = "advice_request";
             frame["advice_for"] = "combat_action";
             frame["map"] = SimStateExtractor.SerializeMapGraph(run);
             before = SpireMindCurrent.Combat(frame);
-            source = new { kind = "relic", id = "TOASTY_MITTENS", method = "FromHand", prompt = "TO_EXHAUST" };
+            var (method, prompt, id, _) = SimCardSelectContext.Peek();
+            source = new { kind = SimCardSelectContext.SourceKind, id, method, prompt };
+            turnKind = id == "GAMBLING_CHIP" ? "cycle" : prompt == "TO_DISCARD" ? "discard" : "exhaust";
+            turnMin = turnPrefs.MinSelect;
+            turnMax = Math.Min(turnPrefs.MaxSelect, pcs.Hand.Cards.Count);
         }
         else
         {
             before = pending.Before;
-            source = new { id = pending.Card.Id.Entry, instance_id = pending.Instance,
+            source = pending.Contract.Potion ? new { kind="potion", id=pending.Id, slot=pending.Slot }
+                : new { id = pending.Id, instance_id = pending.Instance,
                 upgrade_level = pending.Upgrade, target_id = pending.Target };
         }
+        int count = offers.Count + (picked?.Count ?? 0);
+        int maximum = pending == null ? turnMax : pending.Contract.Limit(pending.Upgrade, pending.HandSize, count);
         var state = new Dictionary<string, object>
         {
+            ["choice_screen"] = screen.GetType().Name,
             ["type"] = "combat_choice",
             ["choice_version"] = 2,
             ["source"] = source,
-            ["choice_kind"] = pending?.Contract.Kind ?? "exhaust",
-            ["min_select"] = pending?.Contract.Minimum ?? 1,
-            ["max_select"] = pending == null ? 1 : pending.Contract.Maximum(pending.Upgrade),
+            ["choice_kind"] = pending?.Contract.Kind ?? turnKind!,
+            ["min_select"] = Math.Min(maximum, pending?.Contract.Minimum ?? turnMin),
+            ["max_select"] = maximum,
             ["selected_count"] = picked?.Count ?? 0,
             ["selected"] = picked?.Select(SpireMindCurrent.HandInstance).ToArray() ?? Array.Empty<long>(),
             ["can_confirm"] = confirm != null,
@@ -228,20 +328,75 @@ internal static partial class SimScreenAdvice
 internal static class SpireMindCombatChoicePlay
 {
     internal sealed record Contract(string Kind, string Pile, string Prompt, bool Target, int? Upgrade,
-        int? Min, int? Max, [property: System.Text.Json.Serialization.JsonPropertyName("upgradedMax")] int? UpgradedMax)
+        bool Potion, bool All, bool Space, int? Min, int? Max, [property: System.Text.Json.Serialization.JsonPropertyName("upgradedMax")] int? UpgradedMax)
     {
         internal int Minimum => Min ?? 1;
-        internal int Maximum(int level) => (level > 0 ? UpgradedMax : null) ?? Max ?? 1;
+        internal int Limit(int level, int hand, int count) =>
+            Math.Min(count, Math.Min(Space ? Math.Max(0, 10 - hand) : count,
+                All ? count : (level > 0 ? UpgradedMax : null) ?? Max ?? 1));
+        internal bool Matches(CardSelectorPrefs prefs, int level, int hand) =>
+            prefs.MaxSelect > 0 && prefs.MinSelect == Math.Min(Minimum, prefs.MaxSelect) &&
+            (All ? prefs.MaxSelect >= hand : prefs.MaxSelect == Limit(level, hand, int.MaxValue));
     }
 
     private static readonly Dictionary<string, Contract> Contracts =
         JsonSerializer.Deserialize<Dictionary<string, Contract>>(SpireMindChoiceContracts.Json,
             new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower })!;
 
-    internal sealed record Witness(PlayCardAction Action, CardModel Card, long Connection,
-        long StateId, long Instance, int Upgrade, uint? Target, Contract Contract, JsonObject Before, JsonObject Features);
+    internal sealed record Witness(GameAction Action, CardModel? Card, string Id, uint? Slot, int HandSize, long Connection,
+        long StateId, long Instance, int Upgrade, uint? Target, Contract Contract, JsonObject Before, JsonObject Features)
+    {
+        private readonly List<CardModel> _order = new();
+        internal IReadOnlyList<CardModel>? OrderedSelection(HashSet<CardModel> cards)
+        {
+            _order.RemoveAll(c => !cards.Contains(c));
+            var added = cards.Except(_order).ToList();
+            if (added.Count > 1) return null;
+            _order.AddRange(added);
+            return _order.ToArray();
+        }
+    }
 
     private static Witness? _last;
+    private static (PotionModel Model, long Connection, JsonObject Frame)? _queued;
+
+    // EnqueueManualUse sets IsQueued BEFORE ExecuteAction, so can_use
+    // at ExecuteAction alone cannot witness the previous legal decision.
+    internal static void BeforeQueue(PotionModel potion)
+    {
+        _queued = null;
+        try
+        {
+            if (SimRuntime.Mode != SimMode.Advisor || !BridgeServer.Instance.IsClientConnected ||
+                SimMp.PlayerCount != 1 || potion.IsQueued ||
+                !Contracts.TryGetValue(potion.Id.Entry, out var contract) || !contract.Potion ||
+                RunManager.Instance.DebugOnlyGetState() is not { CurrentMapCoord: not null } run ||
+                LocalContext.GetMe(run) is not { PlayerCombatState: { } pcs } me ||
+                !ReferenceEquals(me, potion.Owner) || pcs.PlayPile.Cards.Count != 0 ||
+                SimCombatHandler.BuildCombatState(me, nativeCurrent: true) is not { } state)
+                return;
+            state["map"] = SimStateExtractor.SerializeMapGraph(run);
+            state["type"] = "advice_request";
+            state["advice_for"] = "combat_action";
+            _queued = (potion, BridgeServer.Instance.ClientGeneration, SpireMindCurrent.Combat(state));
+        }
+        catch (Exception ex) { Logger.Log($"[SpireMind] Potion witness unavailable: {ex.Message}"); }
+    }
+
+    private static bool SameQueuedPosition(JsonObject before, JsonObject queued, int slot)
+    {
+        // Compare private projections excluding only the queuing transition.
+        var left = before.DeepClone().AsObject();
+        var right = queued.DeepClone().AsObject();
+        foreach (var frame in new[] { left, right })
+        {
+            frame.Remove("available_actions");
+            frame["potions"]![slot]!.AsObject().Remove("can_use");
+            frame["run_state"]!["potions"]![slot]!.AsObject().Remove("can_use");
+        }
+        return before["potions"]![slot]!["can_use"]!.GetValue<bool>() &&
+            SpireMindCurrent.Key(left) == SpireMindCurrent.Key(right);
+    }
 
     internal static Witness? Current()
     {
@@ -253,7 +408,11 @@ internal static class SpireMindCombatChoicePlay
             _last = null;
             return null;
         }
-        if (witness.Action.State != GameActionState.GatheringPlayerChoice ||
+        if (witness.Action.State != GameActionState.GatheringPlayerChoice) return null;
+        if (witness.Action is UsePotionAction use)
+            return use.Player.PlayerCombatState?.PlayPile.Cards.Count == 0 &&
+                use.Player.GetPotionAtSlotIndex(checked((int)use.PotionIndex)) == null ? witness : null;
+        if (witness.Card == null ||
             witness.Card.Owner.PlayerCombatState?.PlayPile?.Cards is not { Count: 1 } resolving ||
             !ReferenceEquals(resolving[0], witness.Card))
             return null;
@@ -292,11 +451,16 @@ internal static class SpireMindCombatChoicePlay
         projected["hand_features"] = JsonSerializer.SerializeToNode(Features(pcs.Hand.Cards));
         if (contract.Pile == "discard_pile")
             projected["pile_features"] = JsonSerializer.SerializeToNode(Features(pcs.DiscardPile.Cards));
+        if (contract.Pile == "draw_pile")
+            projected["pile_features"] = JsonSerializer.SerializeToNode(Features(pcs.DrawPile.Cards
+                .OrderBy(c => SpireMindCurrent.HandInstance(c))));
         return projected;
     }
 
     [HarmonyPrefix]
-    private static void Prefix(PlayCardAction __instance)
+    private static void Prefix(PlayCardAction __instance) => Observe(__instance, null);
+
+    internal static void Observe(PlayCardAction? play, UsePotionAction? use)
     {
         _last = null;
         try
@@ -304,24 +468,58 @@ internal static class SpireMindCombatChoicePlay
             if (SimRuntime.Mode != SimMode.Advisor || !BridgeServer.Instance.IsClientConnected ||
                 SimMp.PlayerCount != 1)
                 return;
-            if (!Contracts.TryGetValue(__instance.CardModelId.Entry, out var contract) ||
-                __instance.NetCombatCard.ToCardModel() is not { } card ||
+            var id = play?.CardModelId.Entry ?? use?.Player.GetPotionAtSlotIndex(checked((int)use.PotionIndex))?.Id.Entry;
+            if (id == null || !Contracts.TryGetValue(id, out var contract) || contract.Potion != (use != null)) return;
+            var card = play?.NetCombatCard.ToCardModel();
+            if (play != null && card == null) return;
+            if (
                 RunManager.Instance.DebugOnlyGetState() is not { CurrentMapCoord: not null } run ||
                 CombatManager.Instance.DebugOnlyGetState() is not { } combat ||
                 LocalContext.GetMe(run) is not { PlayerCombatState: { } pcs } player ||
-                !ReferenceEquals(card.Owner, player) || !pcs.Hand.Cards.Any(c => ReferenceEquals(c, card)) ||
+                (card != null && (!ReferenceEquals(card.Owner, player) || !pcs.Hand.Cards.Any(c => ReferenceEquals(c, card)))) ||
+                (use != null && !ReferenceEquals(use.Player, player)) ||
                 !SpireMindCurrent.IsSettled(pcs.PlayPile.Cards.Count) ||
-                (contract.Upgrade is int level && card.CurrentUpgradeLevel != level) ||
+                (contract.Upgrade is int level && card?.CurrentUpgradeLevel != level) ||
                 SimCombatHandler.BuildCombatState(player, nativeCurrent: true) is not { } state)
                 return;
-            uint? target = __instance.TargetId;
+            uint? target = play?.TargetId ?? use?.TargetId;
             if (contract.Target ? !combat.Enemies.Any(enemy => enemy.CombatId == target && enemy.IsAlive)
                 : target != null && target != player.Creature.CombatId)
                 return;
             state["map"] = SimStateExtractor.SerializeMapGraph(run);
             state["type"] = "advice_request";
             state["advice_for"] = "combat_action";
+            JsonObject? legalPotion = null;
+            if (use != null)
+            {
+                var captured = _queued;
+                _queued = null;
+                int slot = checked((int)use.PotionIndex);
+                if (captured is not { } pre || pre.Connection != BridgeServer.Instance.ClientGeneration ||
+                    !ReferenceEquals(pre.Model, player.GetPotionAtSlotIndex(slot)) ||
+                    !SameQueuedPosition(pre.Frame, SpireMindCurrent.Combat(state), slot)) return;
+                legalPotion = pre.Frame;
+            }
+            if (contract.Pile == "draw_pile")
+            {
+                // Allocate handles independently of the face-down sequence.
+                // Project() canonicalizes the bag again before transmission.
+                var unordered = pcs.DrawPile.Cards.OrderBy(c => System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(c)).ToArray();
+                if (unordered.Select(c => System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(c)).Distinct().Count() != unordered.Length)
+                    return;
+                var rows = unordered.Select(c => {
+                    var row = SimStateExtractor.SerializeCard(c);
+                    row["instance_id"] = SpireMindCurrent.HandInstance(c);
+                    return row;
+                }).ToArray();
+                state["draw_pile"] = new { count = rows.Length, cards = rows };
+            }
             var before = SpireMindCurrent.Combat(state);
+            if (legalPotion != null)
+            {
+                if (contract.Pile == "draw_pile") legalPotion["draw_pile"] = before["draw_pile"]!.DeepClone();
+                before = legalPotion;
+            }
             if (contract.Pile == "discard_pile")
             {
                 var cards = before["discard_pile"]?["cards"]?.AsArray();
@@ -330,9 +528,10 @@ internal static class SpireMindCombatChoicePlay
                 for (int i = 0; i < cards.Count; i++)
                     cards[i]!["instance_id"] = SpireMindCurrent.HandInstance(pcs.DiscardPile.Cards[i]);
             }
-            _last = new(__instance, card, BridgeServer.Instance.ClientGeneration,
-                before["state_id"]!.GetValue<long>(), SpireMindCurrent.HandInstance(card),
-                card.CurrentUpgradeLevel, contract.Target ? target : null, contract, before,
+            _last = new((GameAction?)play ?? use!, card, id, use?.PotionIndex,
+                pcs.Hand.Cards.Count - (card == null ? 0 : 1), BridgeServer.Instance.ClientGeneration,
+                before["state_id"]!.GetValue<long>(), card == null ? 0 : SpireMindCurrent.HandInstance(card),
+                card?.CurrentUpgradeLevel ?? 0, contract.Target ? target : null, contract, before,
                 FeatureFrame(player, combat, contract, card));
         }
         catch (Exception ex)
@@ -340,4 +539,18 @@ internal static class SpireMindCombatChoicePlay
             Logger.Log($"[SpireMind] Combat choice witness unavailable: {ex.Message}");
         }
     }
+}
+
+[HarmonyPatch(typeof(PotionModel), "EnqueueManualUse")]
+internal static class SpireMindPotionQueue
+{
+    [HarmonyPrefix]
+    private static void Prefix(PotionModel __instance) => SpireMindCombatChoicePlay.BeforeQueue(__instance);
+}
+
+[HarmonyPatch(typeof(UsePotionAction), "ExecuteAction")]
+internal static class SpireMindPotionChoice
+{
+    [HarmonyPrefix]
+    private static void Prefix(UsePotionAction __instance) => SpireMindCombatChoicePlay.Observe(null, __instance);
 }

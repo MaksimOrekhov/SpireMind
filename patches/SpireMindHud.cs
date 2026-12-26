@@ -611,6 +611,13 @@ internal sealed partial class SimHud
                     "discard" => SpireMindText("Discard ", "Сбросить "),
                     "return" => SpireMindText("Return to hand: ", "Вернуть в руку "),
                     "put_back" => SpireMindText("Put on top: ", "Положить наверх "),
+                    "draw" or "draw_type" => SpireMindText("Take ", "Взять "),
+                    "cycle" => SpireMindText("Redraw ", "Заменить "),
+                    "free" => SpireMindText("Make free: ", "Обнулить стоимость "),
+                    "return_free" => SpireMindText("Return free: ", "Вернуть бесплатно "),
+                    "clone" => SpireMindText("Copy ", "Скопировать "),
+                    "soul" or "dive" or "strike" or "sacrifice" => SpireMindText("Transform ", "Превратить "),
+                    "generated" or "generated_free" => SpireMindText("Choose ", "Выбрать "),
                     "retain" => SpireMindText("Retain ", "Сохранить "),
                     _ => "",
                 };

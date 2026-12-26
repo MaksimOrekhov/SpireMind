@@ -42,6 +42,7 @@
     "playable": "b", "unplayable_reason": "s", "valid_target_indices": ["i"]
   },
   "bag_card": {
+    "instance_id": "i",
     "id": "s", "type": "s", "upgrade_level": "i", "upgraded": "b",
     "cost": "i", "base_cost": "i", "persistent_cost": "i", "played_cost": "i", "stable_cost": "i",
     "effective_cost": "i", "star_cost": "i", "persistent_star_cost": "i",

@@ -106,6 +106,11 @@ internal static class SpireMindCurrent
         {
             Before = before,
             TurnStart = turnStart,
+            Screen = state.GetValueOrDefault("choice_screen"),
+            Source = state.GetValueOrDefault("source"),
+            Min = state.GetValueOrDefault("min_select"),
+            Max = state.GetValueOrDefault("max_select"),
+            Failure = state.GetValueOrDefault("choice_failure"),
             Cards = state["cards"],
             Current = state["current"],
             Selected = state.GetValueOrDefault("selected"),

@@ -20,6 +20,34 @@ impl AncientFailures {
     // De-duplicate diagnostics only. A repeated position still needs a fresh
     // protocol reply and must invalidate any previous advice.
     pub(super) fn annotate(&mut self, raw: &Value, event: &mut Value) -> bool {
+        if raw["advice_for"] == "combat_choice" {
+            let source = &raw["source"];
+            let options=rows(&raw["cards"],128).iter().map(|r|json!({
+                "index":integer(&r["index"]),"id":id(&r["id"]),
+                "instance_id":integer(&r["instance_id"]),"upgrade_level":integer(&r["upgrade_level"])
+            })).collect::<Vec<_>>();
+            let screen = raw["choice_screen"]
+                .as_str()
+                .filter(|s| {
+                    matches!(
+                        *s,
+                        "NPlayerHand"
+                            | "NCombatPileCardSelectScreen"
+                            | "NChooseACardSelectionScreen"
+                    )
+                })
+                .unwrap_or("combat_choice");
+            let detail = json!({"adapter":"sm04.10-v1","upstream":model::REVISION,"engine":model::BUILD.as_str(),
+                "screen":screen,"character":id(&raw["run_state"]["character"]),
+                "act":integer(&raw["act"]),"floor":integer(&raw["floor"]),
+                "source":id(&source["id"]),"kind":match source["kind"].as_str(){
+                    Some("power")=>"power",Some("relic")=>"relic",Some("potion")=>"potion",_ if id(&source["id"]).is_some()=>"card",_=>"unknown"
+                },"slot":integer(&source["slot"]),"options":options,
+                "selected":rows(&raw["selected"],32).iter().map(integer).collect::<Vec<_>>(),
+                "min":integer(&raw["min_select"]),"max":integer(&raw["max_select"]),
+                "cancel":raw["can_cancel"].as_bool(),"confirm":raw["can_confirm"].as_bool()});
+            return self.remember(raw, event, "combat_choice_diagnostic", detail);
+        }
         if raw["ancient_id"].is_null()
             && !matches!(
                 raw["offer_source"].as_str(),
@@ -48,6 +76,10 @@ impl AncientFailures {
             "character":id(&run["character"]),"ascension":integer(&run["ascension"]),
             "hp":integer(&run["hp"]),"max_hp":integer(&run["max_hp"]),"gold":integer(&run["gold"]),
             "adapter":"sm04.9-v1","engine":model::BUILD.as_str(),"upstream":model::REVISION});
+        self.remember(raw, event, "ancient_diagnostic", detail)
+    }
+
+    fn remember(&mut self, raw: &Value, event: &mut Value, key: &str, detail: Value) -> bool {
         let hash = format!(
             "{:x}",
             Sha256::digest(
@@ -67,7 +99,7 @@ impl AncientFailures {
             self.0.pop_front();
         }
         self.0.push_back(hash.clone());
-        event["ancient_diagnostic"] = detail;
+        event[key] = detail;
         if event["observation_id"].is_null() {
             event["observation_id"] = json!(hash);
         }
