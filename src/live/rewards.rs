@@ -2,7 +2,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Value, json};
-use sts2_core::run_manager::RunManager;
+use sts2_core::{run_manager::RunManager, run_room_gen::AncientId as Ancient};
 use sts2_e2e::contracts::dt;
 use sts2_wire::{emit::run_manager as run_wire, graft};
 
@@ -22,6 +22,8 @@ pub(super) fn dtype(board: &Value) -> Option<u8> {
     Some(match board["offer_kind"].as_str()? {
         "relic" => dt::BOSS_RELIC,
         "neow" => dt::NEOW,
+        "ancient_remove" => dt::CARD_REMOVE,
+        "ancient_upgrade" => dt::CARD_UPGRADE,
         "bundle" => dt::CARD_BUNDLE,
         "potion_swap" => dt::POTION_SWAP,
         _ => return None,
@@ -37,20 +39,101 @@ fn registry_id(raw: &Value) -> String {
         .to_ascii_uppercase()
 }
 
+// A legacy replay may predate the producer witness. New live screens
+// must identify the actual Ancient, including on rejected choices.
+pub(super) fn witness(board: &Value) -> Result<Ancient> {
+    use Ancient::*;
+    let id = string(board, "ancient_id")?;
+    let act = number(board, "act", 3)?;
+    let ancient = [Neow, Orobas, Pael, Tezcatara, Nonupeipe, Tanx, Vakuu, Darv]
+        .into_iter()
+        .find(|a| a.entry() == id)
+        .ok_or_else(|| fail("Unknown Ancient"))?;
+    if board["current_room"] != "Event"
+        || !matches!(
+            (ancient, act, board["offer_source"].as_str()),
+            (Neow, 1, Some("NEOW" | "ancient_grid"))
+                | (
+                    Orobas | Pael | Tezcatara | Darv,
+                    2,
+                    Some("ancient" | "ancient_grid")
+                )
+                | (
+                    Nonupeipe | Tanx | Vakuu | Darv,
+                    3,
+                    Some("ancient" | "ancient_grid")
+                )
+        )
+    {
+        return Err(fail("Ancient does not match the current act or room"));
+    }
+    if !board["map"]["current"].is_null()
+        && (board["map"]["current"]["row"] != 0 || board["map"]["current"]["col"] != 3)
+    {
+        return Err(fail("The offer is not at the act entrance"));
+    }
+    let start = |node: &Value| node["row"] == 0 && node["col"] == 3;
+    // GetAllMapPoints may omit the entrance. A current coordinate is
+    // authoritative then. Never invent one for an unvisited map.
+    if list(&board["map"], "nodes", 256)?
+        .iter()
+        .any(|n| n["row"] == 0 && (!start(n) || n["type"] != "Ancient"))
+        || !list(&board["map"], "visited", 64)?.iter().all(start)
+    {
+        return Err(fail("Map history contradicts the Ancient entrance"));
+    }
+    Ok(ancient)
+}
+
+// Membership proof only. Never pass the probe's streams, generated rooms
+// or act index into policy evaluation. The original screen order is binding.
+fn validate_pool(board: &Value, run: &RunManager, ids: &[String]) -> Result<()> {
+    let ancient = witness(board)?;
+    let mut probe = run.run_state.clone();
+    // The simulator deals the next act's offer at the previous boss.
+    probe.act_index -= 1;
+    let room = probe
+        .generated_rooms
+        .get_mut(probe.act_index as usize)
+        .ok_or_else(|| fail("Missing upstream Ancient slot"))?;
+    room.ancient = Some(ancient);
+    if !(0..8192).any(|n| {
+        probe.rng.seed = n;
+        probe
+            .roll_boss_relic_offers()
+            .iter()
+            .map(|r| r.to_python_name())
+            .eq(ids.iter().map(String::as_str))
+    }) {
+        return Err(fail("No exact upstream witness for these Ancient options"));
+    }
+    Ok(())
+}
+
 pub(super) fn project(board: &mut Value) -> Result<()> {
+    if board["offer_kind"] == "unsupported_grid" {
+        return Err(fail(
+            "Unsupported Ancient deck prompt, count or cancellation mode",
+        ));
+    }
     let decision = dtype(board).ok_or_else(|| fail("Unsupported native offer type"))?;
     let source = string(board, "offer_source")?;
     if !matches!(
         (decision, source),
         (dt::BOSS_RELIC, "boss" | "ancient")
             | (dt::NEOW, "NEOW")
+            | (dt::CARD_REMOVE | dt::CARD_UPGRADE, "ancient_grid")
             | (dt::CARD_BUNDLE, "bundle")
             | (dt::POTION_SWAP, "reward")
     ) {
         return Err(fail("The offer source does not match the decision type"));
     }
     let mut ids = BTreeSet::new();
-    let rows = list(board, "run_offers", 16)?;
+    let grid = source == "ancient_grid";
+    if grid {
+        witness(board)?;
+    }
+    let rows = list(board, "run_offers", if grid { 128 } else { 16 })?;
     if rows.is_empty()
         || (matches!(decision, dt::NEOW) && rows.len() != 3)
         || (source == "ancient" && rows.len() != 3)
@@ -65,7 +148,12 @@ pub(super) fn project(board: &mut Value) -> Result<()> {
         }
         let mut projected = json!({"index":index,"instance_id":instance,"name":name,"enabled":true});
         match decision {
+            dt::CARD_REMOVE | dt::CARD_UPGRADE => {
+                super::shop::card_fields(row,&mut projected)?;
+                projected["deck_index"]=json!(number(row,"deck_index",127)?);
+            }
             dt::BOSS_RELIC | dt::NEOW => {
+                if row["id"].is_null() {return Err(fail("The visible option has no native relic identity"));}
                 string(row, "id")?;
                 projected["id"] = json!(registry_id(&row["id"]));
                 if matches!(source, "ancient" | "NEOW") && row["lethal"] != false {
@@ -126,8 +214,10 @@ pub(super) fn project(board: &mut Value) -> Result<()> {
 }
 
 pub(super) fn reconstruct(board: &Value, run: &mut RunManager) -> Result<()> {
-    let rows = list(board, "run_offers", 16)?;
+    let rows = list(board, "run_offers", 128)?;
     match dtype(board).ok_or_else(|| fail("Unknown native decision"))? {
+        dt::CARD_REMOVE => run.debug_queue_deck_removals(1),
+        dt::CARD_UPGRADE => run.debug_queue_deck_upgrades(1),
         dt::BOSS_RELIC => {
             let ids = rows
                 .iter()
@@ -135,6 +225,9 @@ pub(super) fn reconstruct(board: &Value, run: &mut RunManager) -> Result<()> {
                 .collect::<Vec<_>>();
             if ids.iter().collect::<BTreeSet<_>>().len() != ids.len() {
                 return Err(fail("Repeated relic offer"));
+            }
+            if board.get("ancient_id").is_some() {
+                validate_pool(board, run, &ids)?;
             }
             graft::open_boss_relic(run, &ids).map_err(fail)?;
             if run
@@ -189,6 +282,19 @@ pub(super) fn reconstruct(board: &Value, run: &mut RunManager) -> Result<()> {
                 return Err(fail("Repeated Neow blessing"));
             }
             graft::set_neow_offers(run, ids[0], ids[1], ids[2]).map_err(fail)?;
+            if board.get("ancient_id").is_some() {
+                witness(board)?;
+                let target = run.run_state.neow_offers;
+                if !(0..32768).any(|seed| {
+                    let mut rng = sts2_core::dotnet_rng::Rng::new(seed);
+                    Some(sts2_core::neow_offers::roll_neow_offers_for(
+                        run.run_state.game_version,
+                        &mut rng,
+                    )) == target
+                }) {
+                    return Err(fail("No exact upstream witness for this Neow blessing set"));
+                }
+            }
             graft::enter_event(run, "NEOW").map_err(fail)?;
             let (a, b, c) =
                 run_wire::neow_offers(run).ok_or_else(|| fail("Missing native Neow offers"))?;
@@ -214,10 +320,49 @@ pub(super) fn reconstruct(board: &Value, run: &mut RunManager) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn actions(board: &Value) -> Result<BTreeMap<Action, Value>> {
+pub(super) fn actions(board: &Value, run: &RunManager) -> Result<BTreeMap<Action, Value>> {
     let dtype = dtype(board).ok_or_else(|| fail("Unknown native decision"))?;
-    list(board, "run_offers", 16)?
-        .iter()
+    let rows = list(board, "run_offers", 128)?;
+    if matches!(dtype, dt::CARD_REMOVE | dt::CARD_UPGRADE) {
+        let order = if dtype == dt::CARD_REMOVE {
+            run.run_state.removal_offer_order()
+        } else {
+            run.run_state
+                .master_deck
+                .iter()
+                .enumerate()
+                .filter_map(|(i, c)| c.is_upgradable().then_some(i))
+                .collect()
+        };
+        if order.len() != rows.len() {
+            return Err(fail("Incomplete Ancient deck selection"));
+        }
+        let mut actions = BTreeMap::new();
+        for (i, slot) in order.into_iter().enumerate() {
+            let row = rows
+                .iter()
+                .find(|row| row["deck_index"] == slot)
+                .ok_or_else(|| fail("Missing Ancient deck instance"))?;
+            let deck = &board["run_state"]["master_deck"][slot];
+            if ["id", "upgrade_level", "enchantment", "enchantment_amount"]
+                .iter()
+                .any(|k| row[*k] != deck[*k])
+            {
+                return Err(fail("Ancient deck instance changed"));
+            }
+            let key = if dtype == dt::CARD_REMOVE {
+                Action::RemoveDeck(i as u64)
+            } else {
+                Action::SmithCard(i as u64)
+            };
+            actions.insert(key, json!({
+                "kind":"run_offer", "offer_index":row["index"], "instance_id":row["instance_id"],
+                "name":row["name"], "id":row["id"], "deck_index":slot
+            }));
+        }
+        return Ok(actions);
+    }
+    rows.iter()
         .map(|row| {
             let index = row["index"].as_u64().unwrap();
             let key = match dtype {

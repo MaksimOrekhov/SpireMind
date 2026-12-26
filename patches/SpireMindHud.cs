@@ -90,7 +90,7 @@ internal sealed partial class SimAdvisor
     private void ConfirmSpireMindHud(SimScreenDecision? screen)
     {
         _hudConfirmedAt = Time.GetTicksMsec();
-        if (_hudCurrent?.Packet is not { Context: "shop_removal" or "rest_upgrade" or "combat_choice",
+        if (_hudCurrent?.Packet is not { Context: "shop_removal" or "rest_upgrade" or "combat_choice" or "run_offer",
                 Suggestions.Length: > 0 } packet || screen == null ||
             packet.Suggestions[0].OfferIndex is not int index || index >= screen.OptionNodes.Count)
             return;
@@ -658,7 +658,7 @@ internal sealed partial class SimHud
                     break;
                 }
                 if (!VisibleSpireMindOption(screen, offerIndex))
-                    return false;
+                    return screen.State["offer_source"] as string == "ancient_grid";
                 key = offerIndex;
                 kind = MarkKind.ScreenOption;
                 break;

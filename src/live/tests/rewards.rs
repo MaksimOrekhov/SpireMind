@@ -1,5 +1,5 @@
 use serde_json::{Value, json};
-use sts2_core::{CharacterId, map::MapPointType, run_manager::RunManager};
+use sts2_core::{CharacterId, map::MapPointType, run_manager::RunManager, run_room_gen::AncientId};
 use sts2_e2e::{
     build::Scope,
     env::{Driver, Next, new_run_for},
@@ -135,6 +135,21 @@ fn paperweight_model_smoke_uses_the_native_choose_screen_with_skip() {
 }
 
 fn fixture(character: CharacterId, kind: &str, source: &str) -> (RunManager, Value) {
+    if source == "ancient" || source == "NEOW" {
+        return ancient_fixture(
+            character,
+            if source == "NEOW" {
+                AncientId::Neow
+            } else {
+                AncientId::Pael
+            },
+            if source == "NEOW" { 1 } else { 2 },
+        );
+    }
+    legacy_fixture(character, kind, source)
+}
+
+fn legacy_fixture(character: CharacterId, kind: &str, source: &str) -> (RunManager, Value) {
     let mut run = new_run_for(742_090, character, 0);
     run.debug_park_at_act_entrance(1, 0).unwrap();
     let map = run.run_state.current_act_map.as_ref().unwrap();
@@ -234,6 +249,198 @@ fn fixture(character: CharacterId, kind: &str, source: &str) -> (RunManager, Val
     (run, raw)
 }
 
+fn ancient_fixture(hero: CharacterId, a: AncientId, act: u8) -> (RunManager, Value) {
+    let mut run = new_run_for(742_090, hero, 1);
+    let neow = a == AncientId::Neow;
+    run.debug_park_at_act_entrance(act, i32::from(act - 1) * 17)
+        .unwrap();
+    let ids: Vec<String> = if neow {
+        let o = sts2_core::neow_offers::roll_neow_offers_for(
+            model::BUILD,
+            &mut sts2_core::DotNetRng::new(73),
+        );
+        [o.positive_1, o.positive_2, o.cursed]
+            .iter()
+            .map(|r| r.snake_case_id().to_owned())
+            .collect()
+    } else {
+        let mut state = run.run_state.clone();
+        state.act_index = act - 1;
+        state.generated_rooms[usize::from(act - 1)].ancient = Some(a);
+        state
+            .roll_boss_relic_offers()
+            .iter()
+            .map(|r| r.to_python_name().to_owned())
+            .collect()
+    };
+    assert_eq!(ids.len(), 3);
+    let mut raw = sim_observation::screen(&run, Context::Map, &[]).unwrap();
+    raw.as_object_mut().unwrap().remove("nodes");
+    raw["advice_for"] = json!("run_offer");
+    raw["current_room"] = json!("Event");
+    raw["ancient_id"] = json!(a.entry());
+    raw["capabilities"] = json!({"spiremind_run_offer":1,"spiremind_native_current":1,"spiremind_power_visibility":1,"spiremind_allchar":1});
+    raw["offer_source"] = json!(if neow { "NEOW" } else { "ancient" });
+    raw["offer_kind"] = json!(if neow { "neow" } else { "relic" });
+    raw["run_offers"]=json!(ids.iter().enumerate().map(|(i,id)|json!({"index":i,"instance_id":500+i,"enabled":true,"lethal":false,"id":id,"name":id})).collect::<Vec<_>>());
+    if neow {
+        graft::set_neow_offers(&mut run, &ids[0], &ids[1], &ids[2]).unwrap();
+        graft::enter_event(&mut run, "NEOW").unwrap();
+    } else {
+        graft::open_boss_relic(&mut run, &ids).unwrap();
+    }
+    (run, raw)
+}
+
+fn grid(hero: CharacterId, upgrade: bool) -> (RunManager, Value) {
+    let (_, mut raw) = ancient_fixture(hero, AncientId::Neow, 1);
+    // Follow the simulator's real on-obtain hook. No synthetic deck queue
+    // on the reference side, and no second payment on the reconstructed side.
+    let mut original = new_run_for(742_090, hero, 1);
+    graft::set_neow_offers(
+        &mut original,
+        "POMANDER",
+        "PRECISE_SCISSORS",
+        "CURSED_PEARL",
+    )
+    .unwrap();
+    graft::enter_event(&mut original, "NEOW").unwrap();
+    let _ = original.take_action(sts2_core::run_manager::RunAction::EventChoice {
+        idx: usize::from(!upgrade),
+    });
+    let current = sim_observation::screen(&original, Context::Map, &[]).unwrap();
+    for key in ["current_room", "run_state", "floor", "map"] {
+        raw[key] = current[key].clone();
+    }
+    let order = if upgrade {
+        assert_eq!(original.run_state.pending_deck_upgrades, 1);
+        original
+            .run_state
+            .master_deck
+            .iter()
+            .enumerate()
+            .filter_map(|(i, c)| c.is_upgradable().then_some(i))
+            .collect()
+    } else {
+        assert_eq!(original.run_state.pending_deck_removals, 1);
+        original.run_state.removal_offer_order()
+    };
+    raw["offer_source"] = json!("ancient_grid");
+    raw["offer_kind"] = json!(if upgrade {
+        "ancient_upgrade"
+    } else {
+        "ancient_remove"
+    });
+    raw["run_offers"] = json!(
+        order
+            .iter()
+            .rev()
+            .enumerate()
+            .map(|(i, &slot)| {
+                let mut row = raw["run_state"]["master_deck"][slot].clone();
+                row["name"] = row["id"].clone();
+                row["instance_id"] = json!(100 + slot);
+                row["index"] = json!(i);
+                row["deck_index"] = json!(slot);
+                row["enabled"] = json!(true);
+                row
+            })
+            .collect::<Vec<_>>()
+    );
+    (original, raw)
+}
+
+#[test]
+fn ancient_grid_checks_deck_and_redacts_duplicate_diagnostics() {
+    let _scope = Scope::enter(model::BUILD);
+    for upgrade in [true, false] {
+        let (_, mut raw) = grid(CharacterId::Regent, upgrade);
+        let check = |v: &Value| {
+            let obs = observation::sanitize_live(v, Context::RunOffer)?;
+            let run = engine::reconstruct(&obs)?;
+            engine::checked_actions(&obs, &run)
+        };
+        assert!(check(&raw).is_ok());
+        raw["run_offers"][0]["deck_index"] = raw["run_offers"][1]["deck_index"].clone();
+        assert!(check(&raw).is_err());
+        let mut failures = crate::live::diagnostics::AncientFailures::default();
+        let mut e = json!({"error":{"code":"blocked"}});
+        raw["run_offers"][0]["name"] = json!("SECRET");
+        assert!(failures.annotate(&raw, &mut e));
+        assert!(!e.to_string().contains("SECRET"));
+        assert!(e["observation_id"].is_string());
+        raw["state_id"] = json!(12);
+        assert!(!failures.annotate(&raw, &mut e));
+        raw["run_offers"][0]["enabled"] = json!(false);
+        assert!(failures.annotate(&raw, &mut e));
+    }
+}
+
+fn ancients() -> [(AncientId, u8); 9] {
+    use AncientId::*;
+    [
+        (Neow, 1),
+        (Pael, 2),
+        (Tezcatara, 2),
+        (Orobas, 2),
+        (Darv, 2),
+        (Darv, 3),
+        (Tanx, 3),
+        (Vakuu, 3),
+        (Nonupeipe, 3),
+    ]
+}
+
+#[test]
+fn old_anonymous_ancient_offers_are_replay_only() {
+    let _scope = Scope::enter(model::BUILD);
+    for (kind, source) in [("neow", "NEOW"), ("relic", "ancient")] {
+        let (reference, raw) = legacy_fixture(CharacterId::Ironclad, kind, source);
+        assert!(observation::sanitize_live(&raw, Context::RunOffer).is_err());
+        let obs = observation::sanitize(&raw, Context::RunOffer).unwrap();
+        let candidate = engine::reconstruct(&obs).unwrap();
+        assert_eq!(
+            engine::checked_actions(&obs, &candidate).unwrap().0,
+            run_wire::available_actions(&reference)
+        );
+    }
+}
+
+#[test]
+fn ancient_witness_matches_native_and_rejects_bad_offers() {
+    let _scope = Scope::enter(model::BUILD);
+    for (a, act) in ancients() {
+        let (_, raw) = ancient_fixture(CharacterId::Ironclad, a, act);
+        let check = |v: &Value| {
+            observation::sanitize_live(v, Context::RunOffer).and_then(|o| engine::reconstruct(&o))
+        };
+        check(&raw).unwrap_or_else(|e| panic!("{a:?}: {}", e.message));
+        for (key, value) in [
+            ("ancient_id", json!("UNKNOWN")),
+            (
+                "ancient_id",
+                json!(if act == 2 { "VAKUU" } else { "OROBAS" }),
+            ),
+            ("current_room", json!("Shop")),
+            ("act", json!(0)),
+        ] {
+            let mut bad = raw.clone();
+            bad[key] = value;
+            assert!(check(&bad).is_err());
+        }
+        for (key, value) in [
+            ("id", json!("BAG_OF_MARBLES")),
+            ("enabled", json!(false)),
+            ("lethal", json!(true)),
+            ("instance_id", json!(501)),
+        ] {
+            let mut bad = raw.clone();
+            bad["run_offers"][0][key] = value;
+            assert!(check(&bad).is_err());
+        }
+    }
+}
+
 const SCREENS: [(&str, &str, u8); 5] = [
     ("relic", "boss", sts2_e2e::contracts::dt::BOSS_RELIC),
     ("relic", "ancient", sts2_e2e::contracts::dt::BOSS_RELIC),
@@ -289,8 +496,36 @@ fn run_offer_model_smoke_uses_the_native_decision_for_all_heroes() {
     let mut models = model::LiveModels::new(model::load(&model::default_weights()).unwrap(), None);
     for &character in sts2_e2e::env::characters_for(model::BUILD) {
         let net = models.selected(character).unwrap();
-        for (kind, source, dtype) in SCREENS {
-            let (mut original, raw) = fixture(character, kind, source);
+        let ordinary = SCREENS
+            .into_iter()
+            .map(|(kind, source, dtype)| (kind, source, dtype, fixture(character, kind, source)));
+        let extra = ancients().into_iter().map(|(a, act)| {
+            (
+                a.entry(),
+                "entrance",
+                if act == 1 {
+                    sts2_e2e::contracts::dt::NEOW
+                } else {
+                    sts2_e2e::contracts::dt::BOSS_RELIC
+                },
+                ancient_fixture(character, a, act),
+            )
+        });
+        for (kind, source, dtype, (mut original, raw)) in ordinary.chain(extra).chain([
+            (
+                "upgrade",
+                "grid",
+                sts2_e2e::contracts::dt::CARD_UPGRADE,
+                grid(character, true),
+            ),
+            (
+                "remove",
+                "grid",
+                sts2_e2e::contracts::dt::CARD_REMOVE,
+                grid(character, false),
+            ),
+        ]) {
+            eprintln!("{character:?} {kind} {source}");
             let obs = observation::sanitize_live(&raw, Context::RunOffer).unwrap();
             let mut candidate = engine::reconstruct(&obs).unwrap();
             let expected = Driver::new(0).peek(&mut original);

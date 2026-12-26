@@ -3,7 +3,8 @@
 @@ -237,9 +237,12 @@
                  NCardGridSelectionScreen grid => (SpireMindCurrentSchema.HudEnabled
                      ? DescribeObservedCombatPileChoice(grid, mapWitnessOnly) ?? DescribeObservedShopRemoval(grid, mapWitnessOnly) ??
-                     DescribeObservedSmith(grid, mapWitnessOnly) : null) ?? DescribeCardSelect(grid),
+-                    DescribeObservedSmith(grid, mapWitnessOnly) : null) ?? DescribeCardSelect(grid),
++                    DescribeObservedSmith(grid, mapWitnessOnly) ?? DescribeAncientGrid(grid, mapWitnessOnly) : null) ?? DescribeCardSelect(grid),
 -                NRewardsScreen loot => DescribeRewards(loot),
 -                NChooseARelicSelection relic => DescribeRelicChoice(relic),
 -                NChooseABundleSelectionScreen bundle => DescribeBundle(bundle),

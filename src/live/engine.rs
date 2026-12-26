@@ -147,7 +147,7 @@ pub(super) fn screen_actions(
         Context::Shop | Context::ShopRemoval => return shop::actions(b, obs.context, rm),
         Context::RestSite | Context::RestUpgrade => return rest::actions(b, obs.context, rm),
         Context::Event => return event::actions(b, rm),
-        Context::RunOffer => return rewards::actions(b),
+        Context::RunOffer => return rewards::actions(b, rm),
         Context::CombatChoice => {
             return Err(coverage("Combat choice requires the native choice path"));
         }
@@ -607,8 +607,19 @@ pub(super) fn reconstruct(obs: &Observation) -> Result<RunManager> {
     board["seedless"] = json!(true);
     let choose = obs.context == Context::CardReward && board["surface"] == "choose_a_card";
     if (obs.context == Context::Map
-        || (obs.context == Context::RunOffer && board["offer_kind"] == "neow")
-        || (choose && board["act"] == 1 && number(&board, "floor", 100)? <= 1))
+        || (obs.context == Context::RunOffer
+            && (board["offer_kind"] == "neow"
+                || matches!(
+                    board["offer_source"].as_str(),
+                    Some("ancient" | "ancient_grid")
+                )))
+        || (choose
+            && (board["act"] == 1 && number(&board, "floor", 100)? <= 1
+                || board["act"] != 1
+                    && board["current_room"] == "Event"
+                    && board["map"]["visited"]
+                        .as_array()
+                        .is_some_and(Vec::is_empty))))
         && board["map"]["current"].is_null()
     {
         let map = &board["map"];
