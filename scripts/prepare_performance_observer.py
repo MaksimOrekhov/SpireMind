@@ -31,7 +31,7 @@ def instrument(output):
         ("SimHighlights", "private void TickTargetHover()", "target_hover"),
         ("SimHud", "private void RepositionPanels()", "panel_layout"),
         ("SimAdvisor", "private void PollScreen()", "screen_poll"),
-        ("SimAdvisor", "private void ScheduleAdvice()", "schedule_advice"),
+        ("SimAdvisor", "private void ScheduleObservedAdvice(bool parkedChoice)", "schedule_advice"),
         ("SimAdvisor", "private void ReportNewHumanActions(bool advisorOn)", "history"),
         ("SimAdvisor", "private void ConfirmObserver(SimScreenDecision? screen)", "lease"),
         ("SimAdvisor", "private static string? CurrentCombatObserverKey()", "observer_key"),

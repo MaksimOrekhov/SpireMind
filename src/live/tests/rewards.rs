@@ -558,3 +558,175 @@ fn run_offer_model_smoke_uses_the_native_decision_for_all_heroes() {
         }
     }
 }
+
+#[test]
+#[ignore = "requires original checkpoints"]
+fn event_grid_model_smoke() {
+    let _scope = Scope::enter(model::BUILD);
+    let mut models = model::LiveModels::new(model::load(&model::default_weights()).unwrap(), None);
+    for &hero in sts2_e2e::env::characters_for(model::BUILD) {
+        let net = models.selected(hero).unwrap();
+        for kind in ["sharp", "nimble", "swift", "gorge", "partial"] {
+            let (_, mut raw) = legacy_fixture(hero, "bundle", "bundle");
+            raw["current_room"] = json!("Event");
+            let grant = matches!(kind, "gorge" | "partial");
+            let partial = kind == "partial";
+            raw["offer_source"] = json!(if grant {
+                "ROOM_FULL_OF_CHEESE"
+            } else {
+                "SELF_HELP_BOOK"
+            });
+            raw["offer_kind"] = json!(if grant { "gorge" } else { kind });
+            let mut original = engine::reconstruct(
+                &observation::sanitize(
+                    &{
+                        let mut map = raw.clone();
+                        map["advice_for"] = json!("map_select");
+                        map["nodes"] = json!([]);
+                        map
+                    },
+                    Context::Map,
+                )
+                .unwrap(),
+            )
+            .unwrap();
+            if grant {
+                let ids = [
+                    "TURBO",
+                    "COLD_SNAP",
+                    "BEAM_CELL",
+                    "COLD_SNAP",
+                    "CHARGE_BATTERY",
+                    "SWEEPING_BEAM",
+                    "BARRAGE",
+                    "HOLOGRAM",
+                ];
+                raw["run_offers"]=json!(ids.iter().enumerate().map(|(i,id)|json!({"index":i,"instance_id":100+i,"name":id,"id":id,"enabled":true,"upgrade_level":0,"picked":partial && i==1})).collect::<Vec<_>>());
+                graft::queue_card_grant(&mut original, &json!(ids), 2, 2).unwrap();
+                if partial {
+                    sts2_e2e::env::take_run_action(
+                        &mut original,
+                        &json!({"action":"grant_deck_card","idx":1}),
+                    )
+                    .unwrap();
+                }
+            } else {
+                let ty = match kind {
+                    "sharp" => "Attack",
+                    "nimble" => "Skill",
+                    _ => "Power",
+                };
+                {
+                    let specs = match kind {
+                        "sharp" => json!(["STRIKE_DEFECT", "BEAM_CELL", "COLD_SNAP"]),
+                        "nimble" => json!(["DEFEND_DEFECT", "HOLOGRAM", "CHARGE_BATTERY"]),
+                        _ => json!(["ECHO_FORM", "SUBROUTINE", "LIGHTNING_ROD"]),
+                    };
+                    graft::set_master_deck(&mut original, &specs).unwrap();
+                    raw["run_state"]["master_deck"] =
+                        sim_observation::screen(&original, Context::Map, &[]).unwrap()["run_state"]
+                            ["master_deck"]
+                            .clone();
+                }
+                graft::queue_deck_enchant_of_types(
+                    &mut original,
+                    &kind.to_uppercase(),
+                    2,
+                    false,
+                    1,
+                    Some(ty),
+                    None,
+                )
+                .unwrap();
+                let slots = original.enchant_eligible_deck_indices();
+                assert!(slots.len() > 1);
+                raw["run_offers"] = json!(
+                    slots
+                        .into_iter()
+                        .rev()
+                        .enumerate()
+                        .map(|(i, slot)| {
+                            let mut row = raw["run_state"]["master_deck"][slot].clone();
+                            row["name"] = row["id"].clone();
+                            row["index"] = json!(i);
+                            row["instance_id"] = json!(100 + slot);
+                            row["enabled"] = json!(true);
+                            row["deck_index"] = json!(slot);
+                            row
+                        })
+                        .collect::<Vec<_>>()
+                );
+            }
+            eprintln!("{hero:?} grid {kind}");
+            let obs = observation::sanitize_live(&raw, Context::RunOffer).unwrap();
+            let mut candidate = engine::reconstruct(&obs).unwrap();
+            let (rows, mapped) = engine::checked_actions(&obs, &candidate).unwrap();
+            if partial {
+                assert_eq!(mapped.len(), 7);
+                assert!(mapped.iter().all(|r| r["action"]["instance_id"] != 101));
+            }
+            let actual = engine::checked_decision(&obs, &mut candidate, &rows).unwrap();
+            let mut driver = Driver::new(0);
+            driver.set_grant_picked(i64::from(partial));
+            let Next::Decision(expected) = driver.peek(&mut original) else {
+                panic!()
+            };
+            assert_eq!(expected.actions, actual.actions);
+            assert_eq!(expected.classes, actual.classes);
+            let a = model::policy_tokens(net, &actual, &candidate, &mut TokCache::new())
+                .unwrap()
+                .into();
+            let b = model::policy_tokens(net, &expected, &original, &mut TokCache::new())
+                .unwrap()
+                .into();
+            assert!(a == b);
+            assert_eq!(
+                model::forward(net, &actual, &a).unwrap().0,
+                model::forward(net, &expected, &b).unwrap().0
+            );
+            raw["run_offers"][0]["enabled"] = json!(false);
+            assert!(observation::sanitize_live(&raw, Context::RunOffer).is_err());
+        }
+    }
+}
+
+#[test]
+fn treasure_requires_one_visible_relic_without_a_skip() {
+    let _scope = Scope::enter(model::BUILD);
+    let (_, mut raw) = legacy_fixture(CharacterId::Defect, "bundle", "bundle");
+    raw["offer_source"] = json!("treasure");
+    raw["offer_kind"] = json!("chest");
+    raw["current_room"] = json!("Treasure");
+    raw["run_offers"] = json!([{"id":"ANCHOR","name":"Anchor","index":0,"instance_id":33,"enabled":true,"can_skip":false}]);
+    let obs = observation::sanitize_live(&raw, Context::RunOffer).unwrap();
+    assert_eq!(
+        crate::live::rewards::chest(&obs.board).unwrap()["instance_id"],
+        33
+    );
+    for (field, v) in [
+        ("can_skip", json!(true)),
+        ("enabled", json!(false)),
+        ("id", json!("NOT_A_RELIC")),
+        ("index", json!(3)),
+    ] {
+        let mut bad = raw.clone();
+        bad["run_offers"][0][field] = v;
+        assert!(observation::sanitize_live(&bad, Context::RunOffer).is_err());
+    }
+    raw["run_offers"].as_array_mut().unwrap().push(json!({}));
+    assert!(observation::sanitize_live(&raw, Context::RunOffer).is_err());
+}
+
+#[test]
+fn selector_blockers_are_deduplicated_without_exporting_raw_cards() {
+    let mut failures = crate::live::diagnostics::AncientFailures::default();
+    let mut raw = json!({"advice_for":"card_select","screen":"NDeckEnchantSelectScreen","cards":[{"id":"BASH","future":"private"}],"act":3,"floor":37});
+    let mut event = json!({"error":{"code":"unsupported_state"}});
+    assert!(failures.annotate(&raw, &mut event));
+    assert_eq!(event["screen_diagnostic"]["options"][0], "BASH");
+    assert!(!event.to_string().contains("private"));
+    raw["state_id"] = json!(500);
+    assert!(!failures.annotate(&raw, &mut event));
+    raw["cards"][0]["id"] = json!("BEAM_CELL");
+    assert!(failures.annotate(&raw, &mut event));
+}

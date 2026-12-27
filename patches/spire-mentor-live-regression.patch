@@ -1,0 +1,92 @@
+--- a/spire-mentor-mod/SimScreenAdvice.cs
++++ b/spire-mentor-mod/SimScreenAdvice.cs
+@@ -240,7 +240,7 @@
+                     DescribeObservedCombatPileChoice(pile, mapWitnessOnly) ?? UnsupportedChoice(pile),
+                 NCardGridSelectionScreen grid => (SpireMindCurrentSchema.HudEnabled
+                     ? DescribeObservedCombatPileChoice(grid, mapWitnessOnly) ?? DescribeObservedShopRemoval(grid, mapWitnessOnly) ??
+-                    DescribeObservedSmith(grid, mapWitnessOnly) ?? DescribeAncientGrid(grid, mapWitnessOnly) : null) ?? DescribeCardSelect(grid),
++                    DescribeObservedSmith(grid, mapWitnessOnly) ?? DescribeEventGrid(grid, mapWitnessOnly) ?? DescribeAncientGrid(grid, mapWitnessOnly) : null) ?? DescribeCardSelect(grid),
+                 NRewardsScreen loot => (SpireMindCurrentSchema.HudEnabled
+                     ? DescribeObservedPotionOffer(loot, mapWitnessOnly) : null) ?? DescribeRewards(loot),
+                 NChooseARelicSelection relic => SpireMindCurrentSchema.HudEnabled
+@@ -278,7 +278,7 @@
+             ?? Try(() => SpireMindCurrentSchema.HudEnabled ? null : DescribeFakeMerchant(), nameof(DescribeFakeMerchant))
+             ?? Try(() => SpireMindCurrentSchema.HudEnabled
+                 ? DescribeObservedRestSite(mapWitnessOnly) : DescribeRestSite(), nameof(DescribeRestSite))
+-            ?? Try(DescribeTreasure, nameof(DescribeTreasure));
++            ?? Try(() => DescribeTreasure(mapWitnessOnly), nameof(DescribeTreasure));
+     }
+
+     /// <summary>
+@@ -465,7 +465,7 @@
+     /// chest and proceeding afterwards are answered here (Local) so autoplay
+     /// walks the whole room instead of stopping on its mechanical steps.
+     /// </summary>
+-    private static SimScreenDecision? DescribeTreasure()
++    private static SimScreenDecision? DescribeTreasure(bool witnessOnly)
+     {
+         if (Engine.GetMainLoop() is not SceneTree tree)
+         {
+@@ -530,6 +530,8 @@
+                 });
+         }
+
++        if (SpireMindCurrentSchema.HudEnabled && holders.Count == 1)
++            return ObservedChest(room, holders, witnessOnly);
+         if (SimMp.HasVotedOnTreasure(LocalContext.GetMe(RunManager.Instance.DebugOnlyGetState())))
+         {
+             // Co-op: the relics are voted on (ties by rock-paper-scissors);
+--- a/spire-mentor-mod/SimAdvisor.cs
++++ b/spire-mentor-mod/SimAdvisor.cs
+@@ -683,12 +683,18 @@
+             }
+             _polledScreen = screen;
+             _polledSignature = signature;
++            if (SpireMindCurrentSchema.HudEnabled && current != null &&
++                (current.AdviceFor == "combat_choice" || current.ScreenName is "NTreasureRoom" or
++                    "NSimpleCardSelectScreen" or "NDeckEnchantSelectScreen"))
++                Logger.Log($"[SpireMind] selector screen={current.ScreenName} context={current.AdviceFor} options={current.OptionCount} signature={signature.GetHashCode():X8}");
+             if (current != null)
+             {
+                 _decisionScreensSeen++;
+                 Logger.Log($"[SimAdvisor] Decision up: {current.ScreenName} [{signature}]");
+             }
+-            ScheduleAdvice();
++            // A parked choice is already an input barrier. Waiting for the
++            // combat debounce here can miss the entire hand selection.
++            ScheduleObservedAdvice(SpireMindCurrentSchema.HudEnabled && current?.AdviceFor == "combat_choice");
+         }
+         catch (Exception ex)
+         {
+@@ -1050,13 +1056,15 @@
+         timer.Connect(SceneTreeTimer.SignalName.Timeout, Callable.From(() =>
+         {
+             _spireMindAdviceTimerPending = false;
+-            if (BridgeServer.Instance.IsClientConnected)
++            if (_spireMindAdviceDue != 0 && BridgeServer.Instance.IsClientConnected)
+                 ArmSpireMindAdvice(tree);
+         }));
+         _spireMindAdviceTimerPending = true;
+     }
+
+-    private void ScheduleAdvice()
++    private void ScheduleAdvice() => ScheduleObservedAdvice(false);
++
++    private void ScheduleObservedAdvice(bool parkedChoice)
+     {
+         RetireObserver();
+         _lastBest = null; // board is (about to be) different; stale recommendation must not execute
+@@ -1091,6 +1099,13 @@
+             }
+             if (SpireMindCurrentSchema.HudEnabled)
+             {
++                if (parkedChoice)
++                {
++                    _spireMindAdviceDue = 0;
++                    DropInflight();
++                    RequestAdviceNow(); // describes the selector again with a fresh stamp
++                    return;
++                }
+                 QueueSpireMindAdvice(tree);
+                 return;
+             }
