@@ -130,7 +130,7 @@ internal sealed partial class SimAdvisor
             bool append = false;
             if (Volatile.Read(ref _planPending) != null &&
                 Interlocked.Exchange(ref _planPending, null) is { } preview &&
-                _preview == null && _hudCurrent is { Packet.Context: "combat", Packet.Status: "ok" } baseline &&
+                _preview == null && _hudCurrent is { Packet.Context: "combat", Packet.Status: "ok" or "forced" } baseline &&
                 HudMatches(baseline, connection) && HudMatches(preview, connection))
             {
                 _preview = preview.Packet.Plan;
@@ -376,14 +376,31 @@ internal sealed partial class SimHud
         try
         {
             var labels = new List<string>(plan.Steps.Length);
+            Mark? first = null;
             foreach (var step in plan.Steps)
             {
-                if (!TrySpireMindRow(step, player, null, null, out var label, out _, out _))
+                if (!TrySpireMindRow(step, player, null, null, out var label, out var mark, out _,
+                        future: plan.Lethal && labels.Count > 0) || mark == null)
                     return;
+                first ??= mark;
                 string position = step.HandIndex is int index ? $"#{index + 1}"
                     : SpireMindText("Slot ", "Слот ") + (step.Slot!.Value + 1);
                 string target = step.EnemyIndex is int enemy ? $" [{enemy + 1}]" : "";
                 labels.Add($"{position} {label}{target}");
+            }
+            if (plan.Lethal && first is { } next)
+            {
+                var green = new Color(0.45f, 1f, 0.63f);
+                AddSpireMindLine(SpireMindText("GUARANTEED LETHAL", "ГАРАНТИРОВАННАЯ ПОБЕДА"), green, 15, true);
+                for (int i = 0; i < labels.Count; ++i)
+                    AddSpireMindLine($"{i + 1}. {labels[i]}", i == 0 ? green : SpireMindMuted, 14, true);
+                AddSpireMindLine(SpireMindText("HP loss ", "Потеря HP ") + plan.HpLoss + "  ·  " +
+                    SpireMindText("Potions ", "Зелья ") + plan.PotionsUsed,
+                    plan.PotionsUsed > 0 ? SpireMindGold : green, 14, true);
+                ShrinkAdvicePanelToFit();
+                SimHighlights.Instance.Clear();
+                SimHighlights.Instance.Show(new[] { next }, player, null, showTarget: true);
+                return;
             }
             var tint = new Color(0.52f, 0.88f, 0.86f);
             AddSpireMindLine(plan.Boundary == "victory"
@@ -418,15 +435,13 @@ internal sealed partial class SimHud
         }
     }
 
-    private void AddSpireMindLine(string text, Color color, int size = 16)
+    private void AddSpireMindLine(string text, Color color, int size = 16, bool wrap = false)
     {
         int index = _spireMindLineCount++;
         Label? line = index < _spireMindLines.Count ? _spireMindLines[index] : null;
         if (line == null || !GodotObject.IsInstanceValid(line) || line.GetParent() != _adviceRows)
         {
             line = SmallLabel(text, color);
-            line.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
-            line.ClipText = true;
             line.MouseFilter = Control.MouseFilterEnum.Ignore;
             line.FocusMode = Control.FocusModeEnum.None;
             _adviceRows!.AddChild(line);
@@ -435,6 +450,9 @@ internal sealed partial class SimHud
             else
                 _spireMindLines[index] = line;
         }
+        line.AutowrapMode = wrap ? TextServer.AutowrapMode.WordSmart : TextServer.AutowrapMode.Off;
+        line.TextOverrunBehavior = wrap ? TextServer.OverrunBehavior.NoTrimming : TextServer.OverrunBehavior.TrimEllipsis;
+        line.ClipText = !wrap;
         line.Text = text;
         line.AddThemeColorOverride("font_color", color);
         line.AddThemeFontSizeOverride("font_size", size);
@@ -442,7 +460,7 @@ internal sealed partial class SimHud
     }
 
     private static bool TrySpireMindRow(SpireMindSuggestion item, Player player, SimScreenDecision? screen,
-        IReadOnlyList<NMapPoint>? mapPoints, out string label, out Mark? mark, out Control? mapPoint)
+        IReadOnlyList<NMapPoint>? mapPoints, out string label, out Mark? mark, out Control? mapPoint, bool future = false)
     {
         label = "";
         mark = null;
@@ -463,7 +481,7 @@ internal sealed partial class SimHud
             case "card" when screen == null && item.HandIndex is int handIndex:
                 var hand = PileType.Hand.GetPile(player).Cards;
                 if (handIndex >= hand.Count || SpireMindCurrent.HandInstance(hand[handIndex]) != item.InstanceId ||
-                    hand[handIndex].Id.Entry != item.CardId || !hand[handIndex].CanPlay(out _, out _))
+                    hand[handIndex].Id.Entry != item.CardId || !future && !hand[handIndex].CanPlay(out _, out _))
                     return false;
                 label = hand[handIndex].Title;
                 kind = MarkKind.Card;

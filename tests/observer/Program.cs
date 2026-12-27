@@ -296,6 +296,11 @@ const string plan = """
        {"display_kind":"card","hand_index":0,"instance_id":10,"card_id":"BASH","enemy_index":1,"combat_id":3},
        {"display_kind":"potion","slot":2,"potion_id":"WEAK_POTION","enemy_index":1,"combat_id":3}]}}
     """;
+var lethal = plan.Replace("end_turn", "victory").Replace("\"enemy_hp\":12", "\"enemy_hp\":0,\"lethal\":true,\"hp_loss\":0");
+Check(SpireMindHudPacket.Parse(Read(lethal))?.Plan?.Lethal == true, "lethal packet");
+foreach (var malformed in new[] { lethal.Replace("victory", "unknown"), lethal.Replace("hp_loss", "missing"),
+        lethal.Replace("\"hp_loss\":0", "\"hp_loss\":-1"), lethal.Replace("\"enemy_hp\":0", "\"enemy_hp\":1") })
+    Check(SpireMindHudPacket.Parse(Read(malformed)) == null, "unproven victory");
 var preview = SpireMindHudPacket.Parse(Read(plan)) ?? throw new Exception("plan was dropped");
 Check(preview.Suggestions == null && preview.Plan?.Steps.Length == 2 &&
       preview.Matches(7, 7, "a4", 11) && !preview.Matches(7, 8, "a4", 11) &&

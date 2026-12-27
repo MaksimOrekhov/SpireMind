@@ -9,7 +9,7 @@ fn unlimited() -> Budget<'static> {
     }
 }
 
-fn fixture(raw: &Value) -> Root {
+pub(super) fn fixture(raw: &Value) -> Root {
     let obs = native_current::sanitize(raw).unwrap();
     let mut rm = engine::reconstruct(&obs).unwrap();
     let (_, details) = engine::checked_actions(&obs, &rm).unwrap();
@@ -122,6 +122,7 @@ fn no_credit_for_draw_random_target_or_unresolved_choice() {
             target: None,
         };
         let before = root.fight.clone();
+        assert!(lethal::transition(&root.fight, &a).is_none());
         let boundary = advance(&root.fight, &a).unwrap().unwrap_err();
         assert_eq!(stop, boundary, "{card:?}");
         assert_eq!(before, root.fight);

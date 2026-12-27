@@ -686,6 +686,7 @@ pub struct LiveProducer<'a> {
     pub build: &'a str,
     pub native_current: bool,
     pub hud_plan: bool,
+    pub hud_lethal: bool,
 }
 
 pub fn run(
@@ -718,17 +719,19 @@ pub fn run(
                 })?,
         ),
         wake: Condvar::new(),
-        plan_wake: producer.hud_plan.then(Condvar::new),
+        plan_wake: (producer.hud_plan || producer.hud_lethal).then(Condvar::new),
         terminal: Terminal {
             json: json_output || !io::stdout().is_terminal(),
         },
         ttl: Duration::from_millis(ttl_ms),
     });
-    if producer.hud_plan {
+    if producer.hud_plan || producer.hud_lethal {
         let planner = Arc::clone(&live);
         thread::Builder::new()
             .name("turn-preview".into())
-            .spawn(move || planning::display_worker(&planner))
+            .spawn(move || {
+                planning::display_worker(&planner, producer.hud_plan, producer.hud_lethal)
+            })
             .map_err(|_| Failure::new("worker", "Cannot start preview worker"))?;
     }
     let worker = Arc::clone(&live);
