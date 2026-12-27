@@ -198,6 +198,9 @@ pub(super) fn sanitize(raw: &Value) -> Result<Observation> {
             .or_else(|| contract["max"].as_u64())
             .unwrap_or(1);
         let count = list(raw, "cards", 128)?.len() + raw["selected"].as_array().map_or(0, Vec::len);
+        if source_id == "PREPARED" {
+            min = max;
+        }
         if contract["all"] == true {
             max = count as u64;
         }
@@ -252,7 +255,22 @@ pub(super) fn sanitize(raw: &Value) -> Result<Observation> {
     {
         return Err(fail("The selection bounds or active confirmation differ"));
     }
-    let candidates = if pile == "hand" || generated {
+    let combined;
+    let candidates = if source_id == "PREPARED" {
+        combined = original
+            .iter()
+            .chain(list(&b["draw_pile"], "cards", 256)?)
+            .cloned()
+            .collect::<Vec<_>>();
+        let mut handles = BTreeSet::new();
+        for row in &combined {
+            let handle = number(row, "instance_id", i64::MAX as u64)?;
+            if handle == 0 || !handles.insert(handle) {
+                return Err(fail("Missing unique Prepared handle"));
+            }
+        }
+        combined.as_slice()
+    } else if pile == "hand" || generated {
         original
     } else {
         list(&b[pile], "cards", 256)?
@@ -430,20 +448,51 @@ pub(super) fn prepare(obs: &Observation) -> Result<(RunManager, Vec<Value>, Vec<
         }
         identities.extend(uids.iter().copied().zip(cards));
     }
-    let draw = fight.player.draw.clone();
+    let mut draw = fight.player.draw.clone();
     let discard = fight.player.discard.clone();
     let exhaust = fight.player.exhaust.clone();
     let mut rng = (fight.rng.clone(), fight.run_rng.clone());
     // BeforeCardPlayed arms transient counters without changing public power stacks.
     // Predict exactly this upstream transition on an isolated copy. The actual
     // action still runs once, and all other power mutations remain disallowed.
-    let powers = if b["source"]["id"] == "HOLOGRAM" {
+    let mut powers = if b["source"]["id"] == "HOLOGRAM" {
         let mut expected = fight.clone();
         sts2_core::hooks::arm_storm_snapshot(&mut expected);
         expected.powers
     } else {
         fight.powers.clone()
     };
+    if matches!(b["source"]["id"].as_str(), Some("SURVIVOR" | "PREPARED"))
+        && fight.player_power_amount(sts2_core::PowerKind::Afterimage) > 0
+    {
+        // Only accept the BeforeCardPlayed snapshot, never the later block
+        // grant. The full powers comparison rejects all other mutations.
+        let mut expected = fight.clone();
+        let card = hand
+            .iter()
+            .position(|r| r["instance_id"] == b["source"]["instance_id"])
+            .ok_or_else(|| fail("Missing source"))?;
+        let cost = hand[card]["effective_cost"]
+            .as_i64()
+            .and_then(|v| v.try_into().ok())
+            .ok_or_else(|| fail("Missing source cost"))?;
+        sts2_core::hooks::dispatch_before_card_played_powers_for_card(
+            &mut expected,
+            cost,
+            false,
+            Some(fight.player.hand[card]),
+        );
+        for p in &mut powers {
+            if p.kind == sts2_core::PowerKind::Afterimage {
+                p.counter = expected
+                    .powers
+                    .iter()
+                    .find(|q| q.id == p.id && q.kind == p.kind)
+                    .ok_or_else(|| fail("Missing Afterimage snapshot"))?
+                    .counter;
+            }
+        }
+    }
     let relics = fight.relics.clone();
     let played = if matches!(b["source"]["kind"].as_str(), Some("relic" | "power")) {
         open_turn_start(&before, &mut run, b)?;
@@ -496,6 +545,52 @@ pub(super) fn prepare(obs: &Observation) -> Result<(RunManager, Vec<Value>, Vec<
             .engine_action(&json!({"action":"play", "card_index":index,
         "target_index":intended["action"]["target"]["enemy_index"]}))
             .ok_or_else(|| fail("The native target is missing"))?;
+        if b["source"]["id"] == "PREPARED" {
+            // The producer assigns handles independently of the face-down
+            // order. Only move cards already seen in the new hand to the
+            // front of the private, canonical bag. Never simulate a shuffle.
+            let n = if b["source"]["upgrade_level"] == 1 {
+                2
+            } else {
+                1
+            };
+            let shown = list(&b["current"], "hand", 32)?;
+            let retained = hand.len() - 1;
+            if shown.len() != retained + n
+                || draw.len() < n
+                || b["min_select"] != n
+                || b["max_select"] != n
+            {
+                return Err(fail("Prepared needs the complete observed draw"));
+            }
+            let mut prefix = Vec::new();
+            for id in &shown[retained..] {
+                let pos = draw
+                    .iter()
+                    .position(|u| identities.get(u).is_some_and(|r| r["instance_id"] == *id))
+                    .ok_or_else(|| fail("Prepared draw not in witnessed bag"))?;
+                let drawn = draw.remove(pos);
+                let native =
+                    card_by_uid(&fight.cards, drawn).ok_or_else(|| fail("Missing drawn card"))?;
+                if native.card_id.to_python_name()
+                    != instinct_screens::registry_id(&identities[&drawn]["id"])
+                    || identities[&drawn]["upgrade_level"] != native.upgrade_level()
+                {
+                    return Err(fail("Prepared card differs"));
+                }
+                prefix.push(drawn);
+            }
+            let private = run
+                .combat
+                .as_mut()
+                .ok_or_else(|| fail("Missing Prepared combat"))?;
+            if private.player.deferred_draw_order {
+                for &uid in prefix.iter().rev() {
+                    sts2_core::cards::pin_top(&mut private.player, uid);
+                }
+            }
+            private.player.draw = prefix.into_iter().chain(draw.iter().copied()).collect();
+        }
         take_run_action(
             &mut run,
             &combat_to_rm(&play)

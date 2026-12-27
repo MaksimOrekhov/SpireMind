@@ -289,6 +289,7 @@ struct Live {
     blocked_corpus: Mutex<Option<diagnostics::Corpus>>,
     wake: Condvar,
     plan_wake: Option<Condvar>,
+    trace_lethal: bool,
     terminal: Terminal,
     ttl: Duration,
 }
@@ -522,6 +523,13 @@ impl Live {
                         .and_then(planning::TurnSlot::take_frame)
                 {
                     write_line(socket, &frame)?;
+                    if self.trace_lethal && frame["plan"]["lethal"] == true {
+                        let position = latest.position;
+                        drop(latest);
+                        self.terminal.emit(
+                            &json!({"schema_version":1,"status":"lethal_sent","position":position}),
+                        );
+                    }
                 }
             }
             match frames.read(socket).map_err(|_| link_error())? {
@@ -719,6 +727,9 @@ pub fn run(
                 })?,
         ),
         wake: Condvar::new(),
+        trace_lethal: capture.is_some()
+            && producer.hud_lethal
+            && (json_output || !io::stdout().is_terminal()),
         plan_wake: (producer.hud_plan || producer.hud_lethal).then(Condvar::new),
         terminal: Terminal {
             json: json_output || !io::stdout().is_terminal(),

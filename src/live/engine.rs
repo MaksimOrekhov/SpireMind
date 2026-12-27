@@ -51,6 +51,7 @@ pub(super) enum Action {
     EventChoice(u64),
     Grant(u64),
     Enchant(u64),
+    Transform(u64),
     BossRelic(u64),
     PotionSwap(Option<u64>),
 }
@@ -83,6 +84,7 @@ impl Action {
             Some("smith_card" | "upgrade_deck_card") => Ok(Self::SmithCard(index("idx")?)),
             Some("event_choice") => Ok(Self::EventChoice(index("idx")?)),
             Some("grant_deck_card") => Ok(Self::Grant(index("idx")?)),
+            Some("transform_deck_card") => Ok(Self::Transform(index("idx")?)),
             Some("enchant_deck_card") => Ok(Self::Enchant(index("idx")?)),
             Some("pick_boss_relic") => Ok(Self::BossRelic(index("idx")?)),
             Some("potion_swap") => Ok(Self::PotionSwap(optional("discard_slot")?)),
@@ -754,7 +756,11 @@ pub fn advise(net: &E2eNet, obs: &Observation) -> Result<Value> {
     if obs.context == Context::RunOffer
         && matches!(
             rewards::dtype(&obs.board),
-            Some(sts2_e2e::contracts::dt::CARD_ENCHANT | sts2_e2e::contracts::dt::CARD_GRANT)
+            Some(
+                sts2_e2e::contracts::dt::CARD_ENCHANT
+                    | sts2_e2e::contracts::dt::CARD_TRANSFORM
+                    | sts2_e2e::contracts::dt::CARD_GRANT
+            )
         )
     {
         let mut driver = Driver::new(0);

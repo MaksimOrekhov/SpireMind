@@ -13,6 +13,10 @@ Check(SpireMindLease.OptedIn(Read("""{"capabilities":{"spiremind_lease":1}}"""))
 Check(!SpireMindLease.OptedIn(Read("""{"capabilities":{"spiremind_lease":2}}""")), "unknown protocol");
 Check(!SpireMindLease.OptedIn(Read("""{"capabilities":{"spiremind_lease":"1"}}""")), "invalid protocol");
 Check(!SpireMindLease.OptedIn(Read("""{"action":"ping"}""")), "ordinary heartbeat");
+Check(SpireMindCurrent.ResolvedSingle(1, 1, true), "auto-committed discard");
+Check(!SpireMindCurrent.ResolvedSingle(1, 1, false), "new or cancelled discard");
+Check(!SpireMindCurrent.ResolvedSingle(2, 2, true), "partial Prepared+");
+Check(!SpireMindCurrent.ResolvedSingle(0, 1, true), "optional choice");
 var screen = new object();
 var lease = new SpireMindLease(3, "a8", 20, 9, screen, "map:rows");
 for (int i = 1; i <= 24; i++)
