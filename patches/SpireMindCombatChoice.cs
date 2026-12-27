@@ -68,6 +68,7 @@ internal static partial class SimScreenAdvice
             CombatChoiceSelected?.GetValue(hand) is not System.Collections.IEnumerable selected ||
             CombatChoiceFilter == null || prefs.Cancelable)
             return null;
+        if (ResolvedSingle(hand)) return null;
         var pending = SpireMindCombatChoicePlay.Current();
         if (pending == null)
         {
@@ -163,9 +164,18 @@ internal static partial class SimScreenAdvice
         private static void Prefix() => SimAdvisor.Instance.OnSpireMindObservedScreenChange();
     }
 
+    // A one-card prompt auto-commits. A mounted hand between click and
+    // resolution is neither another decision nor a diagnostic failure.
+    private static bool ResolvedSingle(NPlayerHand hand) =>
+        hand.CurrentMode == NPlayerHand.Mode.SimpleSelect &&
+        CombatChoicePrefs?.GetValue(hand) is CardSelectorPrefs prefs &&
+        CombatChoiceSelected?.GetValue(hand) is System.Collections.IEnumerable cards &&
+        prefs.Prompt.LocEntryKey == "TO_DISCARD" && !prefs.RequireManualConfirmation &&
+        SpireMindCurrent.ResolvedSingle(prefs.MinSelect, prefs.MaxSelect, cards.Cast<object>().Any());
+
     private static SimScreenDecision? UnsupportedHandChoice() =>
         NPlayerHand.Instance is { CurrentMode: NPlayerHand.Mode.UpgradeSelect or NPlayerHand.Mode.SimpleSelect } hand &&
-        GodotObject.IsInstanceValid(hand) && hand.IsVisibleInTree() ? UnsupportedChoice(hand) : null;
+        GodotObject.IsInstanceValid(hand) && hand.IsVisibleInTree() && !ResolvedSingle(hand) ? UnsupportedChoice(hand) : null;
 
     // Diagnostic-only frames deliberately lack a pre-action board.
     private static SimScreenDecision? UnsupportedChoice(CanvasItem screen)
@@ -279,7 +289,7 @@ internal static partial class SimScreenAdvice
             ["choice_version"] = 2,
             ["source"] = source,
             ["choice_kind"] = pending?.Contract.Kind ?? turnKind!,
-            ["min_select"] = Math.Min(maximum, pending?.Contract.Minimum ?? turnMin),
+            ["min_select"] = Math.Min(maximum, pending == null ? turnMin : pending.Contract.Minimum(pending.Upgrade)),
             ["max_select"] = maximum,
             ["selected_count"] = picked?.Count ?? 0,
             ["selected"] = picked?.Select(SpireMindCurrent.HandInstance).ToArray() ?? Array.Empty<long>(),
@@ -351,14 +361,14 @@ internal static partial class SimScreenAdvice
 internal static class SpireMindCombatChoicePlay
 {
     internal sealed record Contract(string Kind, string Pile, string Prompt, bool Target, int? Upgrade,
-        bool Potion, bool All, bool Space, int? Min, int? Max, [property: System.Text.Json.Serialization.JsonPropertyName("upgradedMax")] int? UpgradedMax)
+        bool Potion, bool All, bool Space, bool Draw, int? Min, int? Max, [property: System.Text.Json.Serialization.JsonPropertyName("upgradedMax")] int? UpgradedMax)
     {
-        internal int Minimum => Min ?? 1;
+        internal int Minimum(int level) => Draw && level > 0 ? 2 : Min ?? 1;
         internal int Limit(int level, int hand, int count) =>
             Math.Min(count, Math.Min(Space ? Math.Max(0, 10 - hand) : count,
                 All ? count : (level > 0 ? UpgradedMax : null) ?? Max ?? 1));
         internal bool Matches(CardSelectorPrefs prefs, int level, int hand) =>
-            prefs.MaxSelect > 0 && prefs.MinSelect == Math.Min(Minimum, prefs.MaxSelect) &&
+            prefs.MaxSelect > 0 && prefs.MinSelect == Math.Min(Minimum(level), prefs.MaxSelect) &&
             (All ? prefs.MaxSelect >= hand : prefs.MaxSelect == Limit(level, hand, int.MaxValue));
     }
 
@@ -471,7 +481,11 @@ internal static class SpireMindCombatChoicePlay
             },
         };
         var projected = SpireMindCurrent.Combat(raw);
-        projected["hand_features"] = JsonSerializer.SerializeToNode(Features(pcs.Hand.Cards));
+        // Prepared moves existing instances from the unordered bag to hand.
+        // Compare the union by handle. Rust verifies the exact partition.
+        projected["hand_features"] = JsonSerializer.SerializeToNode(Features(contract.Draw
+            ? pcs.Hand.Cards.Concat(pcs.DrawPile.Cards).OrderBy(c => SpireMindCurrent.HandInstance(c))
+            : pcs.Hand.Cards));
         if (contract.Pile == "discard_pile")
             projected["pile_features"] = JsonSerializer.SerializeToNode(Features(pcs.DiscardPile.Cards));
         if (contract.Pile == "draw_pile")
@@ -523,7 +537,7 @@ internal static class SpireMindCombatChoicePlay
                     !SameQueuedPosition(pre.Frame, SpireMindCurrent.Combat(state), slot)) return;
                 legalPotion = pre.Frame;
             }
-            if (contract.Pile == "draw_pile")
+            if (contract.Pile == "draw_pile" || contract.Draw)
             {
                 // Allocate handles independently of the face-down sequence.
                 // Project() canonicalizes the bag again before transmission.

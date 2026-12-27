@@ -112,7 +112,7 @@ fn observed_play(
                 .cloned(),
         );
     }
-    if matches!(kind, "draw" | "draw_type" | "dive" | "soul") {
+    if hand[0]["id"] == "PREPARED" || matches!(kind, "draw" | "draw_type" | "dive" | "soul") {
         let mut pool = fight.player.draw.clone();
         for row in before["draw_pile"]["cards"].as_array_mut().unwrap() {
             let i = pool
@@ -1332,4 +1332,207 @@ fn hologram_model_smoke() {
             );
         }
     }
+}
+
+#[test]
+#[ignore = "requires original checkpoints"]
+fn prepared_model_smoke_observed_draw_only() {
+    let _scope = Scope::enter(model::BUILD);
+    let mut models = model::LiveModels::new(model::load(&model::default_weights()).unwrap(), None);
+    for upgraded in [false, true] {
+        let mut run = before_play_from(
+            real_opening(CharacterId::Silent),
+            CardId::Prepared,
+            upgraded,
+            false,
+        )
+        .0;
+        let (raw, mut oracle) = observed_play(&mut run, "discard", false, false, 2);
+        check_choice_parity(
+            models.selected(CharacterId::Silent).unwrap(),
+            &raw,
+            &mut oracle,
+        );
+        for bad in ["missing", "duplicate", "shuffle", "count"] {
+            let mut r = raw.clone();
+            match bad {
+                "missing" => {
+                    *r["current"]["hand"]
+                        .as_array_mut()
+                        .unwrap()
+                        .last_mut()
+                        .unwrap() = json!(9876543)
+                }
+                "duplicate" => {
+                    r["before"]["draw_pile"]["cards"][0]["instance_id"] =
+                        r["before"]["hand"][0]["instance_id"].clone()
+                }
+                "shuffle" => r["before"]["draw_pile"]["cards"] = json!([]),
+                _ => r["current"]["draw_count"] = json!(999),
+            }
+            assert!(
+                combat_choice::sanitize(&r)
+                    .and_then(|obs| combat_choice::prepare(&obs))
+                    .is_err(),
+                "{bad}"
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "local Silent SM-08 captures and checkpoint"]
+fn silent_sm08_regressions() {
+    let _scope = Scope::enter(model::BUILD);
+    let path = std::path::PathBuf::from(std::env::var_os("SPIREMIND_SILENT_SESSION").unwrap());
+    let capture = |i: u32| -> Value {
+        let f = std::fs::read_dir(path.join("captures"))
+            .unwrap()
+            .flatten()
+            .find(|f| {
+                f.file_name()
+                    .to_string_lossy()
+                    .ends_with(&format!("-{i}.json"))
+            })
+            .unwrap();
+        serde_json::from_slice(&std::fs::read(f.path()).unwrap()).unwrap()
+    };
+    let pin = model::Checkpoint::AllChar;
+    let net = model::load_checkpoint(pin, &pin.default_weights()).unwrap();
+    for i in 661..=668 {
+        let raw = capture(i);
+        let obs = native_current::sanitize(&raw).unwrap();
+        engine::advise(&net, &obs).unwrap();
+    }
+    let mut bad = capture(661);
+    let hit = &mut bad["enemies"][0]["intents"][0];
+    assert_eq!(hit["damage"], 7);
+    hit["damage"] = json!(9);
+    hit["total_damage"] = json!(9);
+    assert!(
+        native_current::sanitize(&bad)
+            .and_then(|o| engine::reconstruct(&o))
+            .is_err()
+    );
+    for i in [472, 500, 529, 575, 604] {
+        let mut raw = capture(i);
+        let obs = combat_choice::sanitize(&raw).unwrap();
+        assert_eq!(combat_choice::advise(&net, &obs).unwrap()["status"], "ok");
+        raw["current"]["block"] = json!(raw["current"]["block"].as_u64().unwrap() + 1);
+        assert!(
+            combat_choice::sanitize(&raw)
+                .and_then(|o| combat_choice::prepare(&o))
+                .is_err()
+        );
+    }
+    let mut grid = capture(428);
+    let events = std::fs::read_to_string(path.join("events.jsonl")).unwrap();
+    let diag = events
+        .lines()
+        .filter_map(|s| serde_json::from_str::<Value>(s).ok())
+        .find(|e| e["position"]["state_id"] == 430 && e["screen_diagnostic"].is_object())
+        .unwrap();
+    let mut options = vec![];
+    for (idx, c) in grid["run_state"]["master_deck"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+    {
+        if c["id"] == "SPOILS_MAP" {
+            continue;
+        }
+        let mut row = c.clone();
+        row["instance_id"] = json!(100 + idx);
+        row["index"] = json!(options.len());
+        row["deck_index"] = json!(idx);
+        row["enabled"] = json!(true);
+        options.push(row);
+    }
+    let counts = |mut v: Vec<String>| {
+        v.sort();
+        v
+    };
+    assert_eq!(
+        counts(options.iter().map(|r| r["id"].to_string()).collect()),
+        counts(
+            diag["screen_diagnostic"]["options"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(Value::to_string)
+                .collect()
+        )
+    );
+    grid["run_offers"] = json!(options);
+    grid["advice_for"] = json!("run_offer");
+    grid["offer_kind"] = json!("transform");
+    grid["offer_source"] = json!("SYMBIOTE");
+    let obs = crate::live::sanitize_capture(&grid).unwrap();
+    assert_eq!(engine::advise(&net, &obs).unwrap()["status"], "ok");
+    // Diagnostic-only prompt. Bind the already revealed Strike+ to the
+    // matching entry of the pre-action bag. This is not a full live capture.
+    let mut before = capture(676);
+    let event = events
+        .lines()
+        .filter_map(|s| serde_json::from_str::<Value>(s).ok())
+        .find(|e| e["position"]["state_id"] == 677 && e["combat_choice_diagnostic"].is_object())
+        .unwrap();
+    let mut options = event["combat_choice_diagnostic"]["options"].clone();
+    for row in options.as_array_mut().unwrap() {
+        row["name"] = row["id"].clone();
+    }
+    let drawn = options.as_array().unwrap().last().unwrap();
+    for (i, row) in before["draw_pile"]["cards"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .enumerate()
+    {
+        row["instance_id"] =
+            if row["id"] == drawn["id"] && row["upgrade_level"] == drawn["upgrade_level"] {
+                drawn["instance_id"].clone()
+            } else {
+                json!(1000 + i)
+            };
+    }
+    let mut raw = capture(604);
+    for k in ["act", "floor", "run_state", "map"] {
+        raw[k] = before[k].clone();
+    }
+    raw["state_id"] = json!(677);
+    raw["source"] = json!({"id":"PREPARED","upgrade_level":0,"instance_id":415,"target_id":null});
+    let current = &mut raw["current"];
+    for k in ["hp", "energy", "block"] {
+        current[k] = before["player"][k].clone();
+    }
+    for pile in ["draw", "discard", "exhaust"] {
+        current[format!("{pile}_count")] = json!(
+            before[format!("{pile}_pile")]["cards"]
+                .as_array()
+                .unwrap()
+                .len()
+                - usize::from(pile == "draw")
+        );
+    }
+    current["enemies"] = json!(
+        before["enemies"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| json!({"combat_id":e["combat_id"],"hp":e["hp"],"block":e["block"]}))
+            .collect::<Vec<_>>()
+    );
+    current["hand"] = json!(
+        options
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| &r["instance_id"])
+            .collect::<Vec<_>>()
+    );
+    raw["before"] = before;
+    raw["cards"] = options;
+    let obs = combat_choice::sanitize(&raw).unwrap();
+    assert_eq!(combat_choice::advise(&net, &obs).unwrap()["status"], "ok");
 }

@@ -143,13 +143,21 @@ internal static partial class SimScreenAdvice
 
     private static SimScreenDecision? DescribeEventGrid(NCardGridSelectionScreen screen, bool witnessOnly)
     {
-        if (screen is not (NSimpleCardSelectScreen or NDeckEnchantSelectScreen) ||
+        if (screen is not (NSimpleCardSelectScreen or NDeckEnchantSelectScreen or NDeckTransformSelectScreen) ||
             SimMp.PlayerCount != 1 || !screen.IsVisibleInTree() ||
             RunManager.Instance.DebugOnlyGetState() is not { CurrentRoom: EventRoom room } run ||
             room.LocalMutableEvent is not { } ev || LocalContext.GetMe(run) is not { } player ||
             ObservedSelectionPrefs(screen) is not { Cancelable: false } prefs ||
             SelectedCards(screen) is not { } selected)
             return null;
+        if (screen is NDeckTransformSelectScreen && ev.Id.Entry == "SYMBIOTE" &&
+            prefs.MinSelect == 1 && prefs.MaxSelect == 1 && selected.Count == 0 &&
+            ObservedDeckChoices(screen, player, card => card.IsTransformable) is { } transform)
+        {
+            foreach (var row in transform.Rows) row["enabled"] = true;
+            return BuildRunOffer(screen, run, player, "transform", ev.Id.Entry,
+                transform.Rows, transform.Nodes, witnessOnly, offerIdentity: screen);
+        }
         if (screen is NDeckEnchantSelectScreen && ev.Id.Entry == "SELF_HELP_BOOK" &&
             prefs.MinSelect == 1 && prefs.MaxSelect == 1 && selected.Count == 0)
         {

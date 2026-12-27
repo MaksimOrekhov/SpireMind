@@ -761,6 +761,41 @@ pub(super) fn reconstruct(board: &Value, rm: &mut RunManager) -> Result<()> {
         .iter()
         .zip(fight.enemy_uids.iter())
     {
+        // Wire inverts damage with ordinary Weak. Paper Krane modifies the
+        // forward multiplier, so use the named move from the pinned factory
+        // instead. Neither Myte attack depends on its slot or on a roll.
+        if row["id"] == "MYTE"
+            && matches!(
+                row["current_move"].as_str(),
+                Some("BITE_MOVE" | "SUCK_MOVE")
+            )
+            && fight.relics.iter().any(|r| r.kind == RelicKind::PaperKrane)
+            && list(row, "powers", 128)?
+                .iter()
+                .any(|p| p["id"] == "WEAK_POWER")
+        {
+            let enemy = fight
+                .creatures
+                .iter_mut()
+                .find(|c| c.id == uid.0 && c.species == Some(MonsterKind::Myte))
+                .ok_or_else(|| fail("native_current_intent", "Missing Myte identity"))?;
+            let mut ai = sts2_content::monster_dispatch::build_ai_for_version(
+                MonsterKind::Myte,
+                Default::default(),
+                Default::default(),
+                rm.ascension_level,
+                model::BUILD,
+            );
+            if !ai.force_current_state_by_name_unlogged(string(row, "current_move")?) {
+                return Err(fail("native_current_intent", "Unknown Myte move"));
+            }
+            enemy.intent = ai
+                .current_move_opt()
+                .and_then(|m| m.intents.first().copied());
+            enemy.ai = Some(ai);
+            // check_telegraphs below must still match every icon and hit.
+            continue;
+        }
         if !awaiting_test_subject_respawn(row) {
             continue;
         }

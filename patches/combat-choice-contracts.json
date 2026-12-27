@@ -3,6 +3,7 @@
   "BURNING_PACT": { "kind": "exhaust", "pile": "hand", "prompt": "TO_EXHAUST" },
   "TRUE_GRIT": { "kind": "exhaust", "pile": "hand", "upgrade": 1, "prompt": "TO_EXHAUST" },
   "BRAND": { "kind": "exhaust", "pile": "hand", "prompt": "TO_EXHAUST" },
+  "PREPARED": {"kind":"discard","pile":"hand","prompt":"TO_DISCARD","draw":true,"upgradedMax":2},
   "SURVIVOR": { "kind": "discard", "pile": "hand", "prompt": "TO_DISCARD" },
   "HIDDEN_DAGGERS": { "kind": "discard", "pile": "hand", "prompt": "TO_DISCARD", "min": 2, "max": 2 },
   "PURITY": { "kind": "exhaust", "pile": "hand", "prompt": "PURITY.selectionScreenPrompt", "min": 0, "max": 3, "upgradedMax": 5 },

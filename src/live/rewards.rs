@@ -25,6 +25,7 @@ pub(super) fn dtype(board: &Value) -> Option<u8> {
         "ancient_remove" => dt::CARD_REMOVE,
         "ancient_upgrade" => dt::CARD_UPGRADE,
         "gorge" => dt::CARD_GRANT,
+        "transform" => dt::CARD_TRANSFORM,
         "sharp" | "nimble" | "swift" => dt::CARD_ENCHANT,
         "bundle" => dt::CARD_BUNDLE,
         "potion_swap" => dt::POTION_SWAP,
@@ -169,6 +170,7 @@ pub(super) fn project(board: &mut Value) -> Result<()> {
             | (dt::CARD_REMOVE | dt::CARD_UPGRADE, "ancient_grid")
             | (dt::CARD_GRANT, "ROOM_FULL_OF_CHEESE")
             | (dt::CARD_ENCHANT, "SELF_HELP_BOOK")
+            | (dt::CARD_TRANSFORM, "SYMBIOTE")
             | (dt::CARD_BUNDLE, "bundle")
             | (dt::POTION_SWAP, "reward")
     ) {
@@ -179,20 +181,24 @@ pub(super) fn project(board: &mut Value) -> Result<()> {
     if grid {
         witness(board)?;
     }
-    if matches!(decision, dt::CARD_GRANT | dt::CARD_ENCHANT) && board["current_room"] != "Event" {
+    if matches!(
+        decision,
+        dt::CARD_GRANT | dt::CARD_ENCHANT | dt::CARD_TRANSFORM
+    ) && board["current_room"] != "Event"
+    {
         return Err(fail("Expected an active event grid"));
     }
     let rows = list(
         board,
         "run_offers",
-        if grid || decision == dt::CARD_ENCHANT {
+        if grid || matches!(decision, dt::CARD_ENCHANT | dt::CARD_TRANSFORM) {
             128
         } else {
             16
         },
     )?;
     if (decision == dt::CARD_GRANT && (rows.len() != 8 || picked(board) > 1))
-        || (decision == dt::CARD_ENCHANT && rows.len() < 2)
+        || (matches!(decision, dt::CARD_ENCHANT | dt::CARD_TRANSFORM) && rows.len() < 2)
     {
         return Err(fail("Unexpected event grid size or selection"));
     }
@@ -215,7 +221,7 @@ pub(super) fn project(board: &mut Value) -> Result<()> {
                 if !row["enchantment"].is_null(){return Err(fail("Unsupported grant modifier"));}
                 projected["picked"]=json!(boolean(row,"picked")?);
             }
-            dt::CARD_REMOVE | dt::CARD_UPGRADE | dt::CARD_ENCHANT => {
+            dt::CARD_REMOVE | dt::CARD_UPGRADE | dt::CARD_ENCHANT | dt::CARD_TRANSFORM => {
                 super::shop::card_fields(row,&mut projected)?;
                 projected["deck_index"]=json!(number(row,"deck_index",127)?);
             }
@@ -283,6 +289,7 @@ pub(super) fn project(board: &mut Value) -> Result<()> {
 pub(super) fn reconstruct(board: &Value, run: &mut RunManager) -> Result<()> {
     let rows = list(board, "run_offers", 128)?;
     match dtype(board).ok_or_else(|| fail("Unknown native decision"))? {
+        dt::CARD_TRANSFORM => run.debug_queue_deck_transforms(1, false),
         dt::CARD_ENCHANT => {
             let (name, ty) = match string(board, "offer_kind")? {
                 "sharp" => ("SHARP", "Attack"),
@@ -429,11 +436,16 @@ pub(super) fn reconstruct(board: &Value, run: &mut RunManager) -> Result<()> {
 pub(super) fn actions(board: &Value, run: &RunManager) -> Result<BTreeMap<Action, Value>> {
     let dtype = dtype(board).ok_or_else(|| fail("Unknown native decision"))?;
     let rows = list(board, "run_offers", 128)?;
-    if matches!(dtype, dt::CARD_REMOVE | dt::CARD_UPGRADE | dt::CARD_ENCHANT) {
+    if matches!(
+        dtype,
+        dt::CARD_REMOVE | dt::CARD_UPGRADE | dt::CARD_ENCHANT | dt::CARD_TRANSFORM
+    ) {
         let order = if dtype == dt::CARD_REMOVE {
             run.run_state.removal_offer_order()
         } else if dtype == dt::CARD_ENCHANT {
             run.enchant_eligible_deck_indices()
+        } else if dtype == dt::CARD_TRANSFORM {
+            run.transform_eligible_deck_indices()
         } else {
             run.run_state
                 .master_deck
@@ -462,6 +474,8 @@ pub(super) fn actions(board: &Value, run: &RunManager) -> Result<BTreeMap<Action
                 Action::RemoveDeck(i as u64)
             } else if dtype == dt::CARD_ENCHANT {
                 Action::Enchant(i as u64)
+            } else if dtype == dt::CARD_TRANSFORM {
+                Action::Transform(i as u64)
             } else {
                 Action::SmithCard(i as u64)
             };

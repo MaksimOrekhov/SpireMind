@@ -131,8 +131,8 @@ struct Node {
     cost: Cost,
 }
 #[derive(Default, Serialize)]
-struct Report {
-    plan: Option<Value>,
+pub(super) struct Report {
+    pub(super) plan: Option<Value>,
     roots: usize,
     nodes: usize,
     pruned: usize,
@@ -167,7 +167,7 @@ fn solve(root: &Root, obs: &Observation, method: Method, budget: &Budget) -> Rep
             // Even if preempted by the OS, finish the root scan. Cancellation
             // always wins. The time limit only cuts off deeper branches.
             if budget.cancelled.load(Ordering::Acquire) || (!first && budget.check().is_err()) {
-                report.timeout = true;
+                report.timeout = !budget.cancelled.load(Ordering::Acquire);
                 break 'search;
             }
             report.roots += usize::from(first);
@@ -223,7 +223,7 @@ fn solve(root: &Root, obs: &Observation, method: Method, budget: &Budget) -> Rep
     report
 }
 
-pub(super) fn live(root: &Root, obs: &Observation, budget: &Budget) -> Option<Value> {
+pub(super) fn live(root: &Root, obs: &Observation, budget: &Budget) -> Report {
     solve(
         root,
         obs,
@@ -233,7 +233,6 @@ pub(super) fn live(root: &Root, obs: &Observation, budget: &Budget) -> Option<Va
             deadline: Some(Instant::now() + Duration::from_millis(LIVE_MS)),
         },
     )
-    .plan
 }
 
 #[derive(clap::Args)]

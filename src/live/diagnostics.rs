@@ -51,7 +51,7 @@ impl AncientFailures {
         if matches!(raw["advice_for"].as_str(), Some("treasure" | "card_select"))
             || matches!(
                 raw["offer_source"].as_str(),
-                Some("ROOM_FULL_OF_CHEESE" | "SELF_HELP_BOOK" | "treasure")
+                Some("ROOM_FULL_OF_CHEESE" | "SELF_HELP_BOOK" | "SYMBIOTE" | "treasure")
             )
         {
             let options = rows(

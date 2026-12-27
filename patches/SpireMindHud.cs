@@ -30,6 +30,8 @@ internal sealed partial class SimAdvisor
     private bool _hudConnected;
     private HudDelivery? _hudAwaitingDraw;
     private HudDelivery? _hudMeasuredDraw;
+    private HudDelivery? _lethalAwaitingDraw;
+    private HudDelivery? _lethalMeasured;
     private HudFrameSample? _hudFrameSample;
     private Control? _hudGridNode;
 
@@ -166,8 +168,10 @@ internal sealed partial class SimAdvisor
                     if (_hudLease!.DisplayMatches(connection, _positionEpoch, screen, key) &&
                         (!_hudDirty || SimHud.Instance.DrawSpireMindHud(delivery.Packet, player, decision)))
                     {
-                        if (_preview != null && decision == null)
-                            SimHud.Instance.AppendSpireMindPlan(_preview, player);
+                        if (_preview != null && decision == null &&
+                            SimHud.Instance.AppendSpireMindPlan(_preview, player) &&
+                            !ReferenceEquals(delivery, _lethalMeasured))
+                            _lethalAwaitingDraw = delivery;
                         if (!_hudDirty)
                             return;
                         _hudDirty = false;
@@ -199,6 +203,15 @@ internal sealed partial class SimAdvisor
     // Godot signals this after updating all viewports, not when the Label is queued.
     private void RecordSpireMindDraw()
     {
+        if (_lethalAwaitingDraw is { } proof)
+        {
+            _lethalAwaitingDraw = null;
+            if (!_hudHidden && !_hudDirty && _preview is { Lethal: true } && ReferenceEquals(proof, _hudCurrent))
+            {
+                _lethalMeasured = proof;
+                Logger.Log($"[SpireMind] lethal_drawn state={proof.Packet.StateId}");
+            }
+        }
         if (_hudAwaitingDraw == null && _hudFrameSample == null)
             return;
         long now = Stopwatch.GetTimestamp();
@@ -368,10 +381,10 @@ internal sealed partial class SimHud
     }
 
     // A second section only. Never change the highlight, best action or latency.
-    internal void AppendSpireMindPlan(SpireMindTurn plan, Player player)
+    internal bool AppendSpireMindPlan(SpireMindTurn plan, Player player)
     {
         if (!_spireMindPainted)
-            return;
+            return false;
         int original = _spireMindLineCount;
         try
         {
@@ -381,7 +394,7 @@ internal sealed partial class SimHud
             {
                 if (!TrySpireMindRow(step, player, null, null, out var label, out var mark, out _,
                         future: plan.Lethal && labels.Count > 0) || mark == null)
-                    return;
+                    return false;
                 first ??= mark;
                 string position = step.HandIndex is int index ? $"#{index + 1}"
                     : SpireMindText("Slot ", "Слот ") + (step.Slot!.Value + 1);
@@ -400,7 +413,7 @@ internal sealed partial class SimHud
                 ShrinkAdvicePanelToFit();
                 SimHighlights.Instance.Clear();
                 SimHighlights.Instance.Show(new[] { next }, player, null, showTarget: true);
-                return;
+                return true;
             }
             var tint = new Color(0.52f, 0.88f, 0.86f);
             AddSpireMindLine(plan.Boundary == "victory"
@@ -433,6 +446,7 @@ internal sealed partial class SimHud
             }
             Logger.Log($"[SpireMind] Preview discarded: {ex.Message}");
         }
+        return false;
     }
 
     private void AddSpireMindLine(string text, Color color, int size = 16, bool wrap = false)
@@ -683,7 +697,7 @@ internal sealed partial class SimHud
                     break;
                 }
                 if (!VisibleSpireMindOption(screen, offerIndex))
-                    return screen.State["offer_source"] as string is "ancient_grid" or "SELF_HELP_BOOK";
+                    return screen.State["offer_source"] as string is "ancient_grid" or "SELF_HELP_BOOK" or "SYMBIOTE";
                 key = offerIndex;
                 kind = MarkKind.ScreenOption;
                 break;

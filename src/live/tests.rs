@@ -157,6 +157,30 @@ pub(super) fn native_board() -> Value {
 }
 
 #[test]
+fn krane_weak_myte_requires_matching_forward_damage() {
+    let _scope = sts2_e2e::build::Scope::enter(model::BUILD);
+    let mut raw = native_board();
+    raw["encounter_id"] = json!("MYTES_NORMAL");
+    raw["run_state"]["relics"] =
+        json!([{"id":"PAPER_KRANE","name":"Paper Krane","status":"normal"}]);
+    let row = &mut raw["enemies"][0];
+    row["id"] = json!("MYTE");
+    row["name"] = json!("Myte");
+    row["current_move"] = json!("BITE_MOVE");
+    row["powers"] =
+        json!([{"id":"WEAK_POWER","name":"Weak","amount":2,"display_amount":2,"vars":{}}]);
+    row["intents"] = json!([{"kind":"SingleAttackIntent","intent_type":"Attack","damage":7,"total_damage":7,"hits":1}]);
+    engine::reconstruct(&native_current::sanitize(&raw).unwrap()).unwrap();
+    raw["enemies"][0]["intents"][0]["damage"] = json!(9);
+    raw["enemies"][0]["intents"][0]["total_damage"] = json!(9);
+    assert!(
+        native_current::sanitize(&raw)
+            .and_then(|obs| engine::reconstruct(&obs))
+            .is_err()
+    );
+}
+
+#[test]
 fn native_current_keeps_test_subjects_observed_respawn_decision() {
     use sts2_core::{card_by_uid, cards::CardId, run_manager::RunAction, runstate::RoomType};
     use sts2_wire::{emit, graft, scenario};
@@ -1734,6 +1758,7 @@ fn synthetic_transport_writes_only_advice_ack_and_refuses_autopilot() {
         ancient_failures: Mutex::default(),
         blocked_corpus: Mutex::new(None),
         wake: Condvar::new(),
+        trace_lethal: false,
         plan_wake: None,
         terminal: Terminal { json: true },
         ttl: Duration::from_secs(1),
@@ -1841,6 +1866,7 @@ fn synthetic_cancelled_result_never_enters_reuse_cache() {
         ancient_failures: Mutex::default(),
         blocked_corpus: Mutex::new(None),
         wake: Condvar::new(),
+        trace_lethal: false,
         plan_wake: None,
         terminal: Terminal { json: true },
         ttl: Duration::from_secs(1),

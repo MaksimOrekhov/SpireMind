@@ -566,12 +566,14 @@ fn event_grid_model_smoke() {
     let mut models = model::LiveModels::new(model::load(&model::default_weights()).unwrap(), None);
     for &hero in sts2_e2e::env::characters_for(model::BUILD) {
         let net = models.selected(hero).unwrap();
-        for kind in ["sharp", "nimble", "swift", "gorge", "partial"] {
+        for kind in ["sharp", "nimble", "swift", "gorge", "partial", "transform"] {
             let (_, mut raw) = legacy_fixture(hero, "bundle", "bundle");
             raw["current_room"] = json!("Event");
             let grant = matches!(kind, "gorge" | "partial");
             let partial = kind == "partial";
-            raw["offer_source"] = json!(if grant {
+            raw["offer_source"] = json!(if kind == "transform" {
+                "SYMBIOTE"
+            } else if grant {
                 "ROOM_FULL_OF_CHEESE"
             } else {
                 "SELF_HELP_BOOK"
@@ -628,17 +630,22 @@ fn event_grid_model_smoke() {
                             ["master_deck"]
                             .clone();
                 }
-                graft::queue_deck_enchant_of_types(
-                    &mut original,
-                    &kind.to_uppercase(),
-                    2,
-                    false,
-                    1,
-                    Some(ty),
-                    None,
-                )
-                .unwrap();
-                let slots = original.enchant_eligible_deck_indices();
+                let slots = if kind == "transform" {
+                    original.debug_queue_deck_transforms(1, false);
+                    original.transform_eligible_deck_indices()
+                } else {
+                    graft::queue_deck_enchant_of_types(
+                        &mut original,
+                        &kind.to_uppercase(),
+                        2,
+                        false,
+                        1,
+                        Some(ty),
+                        None,
+                    )
+                    .unwrap();
+                    original.enchant_eligible_deck_indices()
+                };
                 assert!(slots.len() > 1);
                 raw["run_offers"] = json!(
                     slots

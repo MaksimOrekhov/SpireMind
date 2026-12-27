@@ -15,6 +15,8 @@ namespace SpireMentor;
 internal static class SpireMindCurrent
 {
     internal const int Version = 1;
+    internal static bool ResolvedSingle(int min, int max, bool picked) =>
+        min == 1 && max == 1 && picked;
     private static readonly JsonElement Schema = JsonSerializer.Deserialize<JsonElement>(SpireMindCurrentSchema.Json);
     private static readonly ConditionalWeakTable<object, CardHandle> HandHandles = new();
     private static readonly string[] MapKeyFields = { "index", "row", "col", "type" };

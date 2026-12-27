@@ -73,21 +73,35 @@ pub(in crate::live) fn display_worker(live: &Live, plan: bool, find: bool) {
             cancelled: &token,
             deadline: Some(deadline),
         };
-        let result =
-            std::panic::catch_unwind(|| preview(&job.observation, input, &budget, plan, find));
-        let Ok(Ok(Some(plan))) = result else { continue };
-        let mut l = live.latest.lock().unwrap();
-        if l.display
-            && l.confirmed
-            && l.valid(job.position, Instant::now(), live.ttl)
-            && budget.check().is_ok()
-            && let Some(slot) = l.turn.as_mut()
-            && Arc::ptr_eq(&slot.cancel, &token)
-        {
-            let mut frame = hud::frame(job.position, "plan");
-            frame["context"] = json!("combat");
-            frame["plan"] = plan;
-            slot.frame = Some((deadline, frame));
+        let mut report = None;
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            preview(&job.observation, input, &budget, plan, find, &mut report)
+        }));
+        let failed = !matches!(result, Ok(Ok(_)));
+        let mut queued = false;
+        if let Ok(Ok(Some(plan))) = result {
+            let mut l = live.latest.lock().unwrap();
+            if l.display
+                && l.confirmed
+                && l.valid(job.position, Instant::now(), live.ttl)
+                && budget.check().is_ok()
+                && let Some(slot) = l.turn.as_mut()
+                && Arc::ptr_eq(&slot.cancel, &token)
+            {
+                let mut frame = hud::frame(job.position, "plan");
+                frame["context"] = json!("combat");
+                frame["plan"] = plan;
+                slot.frame = Some((deadline, frame));
+                queued = true;
+            }
+        }
+        // Never hold the lease lock while emitting diagnostics.
+        if find && live.trace_lethal {
+            live.terminal
+                .emit(&json!({"schema_version":1,"status":"lethal_search",
+                "position":job.position,"report":report,
+                "cancelled":token.load(std::sync::atomic::Ordering::Acquire),
+                "queued":queued,"failed":failed}));
         }
     }
 }
@@ -98,6 +112,7 @@ fn preview(
     budget: &Budget,
     plan: bool,
     find: bool,
+    report: &mut Option<lethal::Report>,
 ) -> Result<Option<Value>> {
     budget.check()?;
     let _scope = Scope::enter(BUILD);
@@ -127,8 +142,11 @@ fn preview(
         details,
         priors,
     };
-    if find && let Some(proof) = lethal::live(&root, obs, budget) {
-        return Ok(Some(proof));
+    if find {
+        let search = report.insert(lethal::live(&root, obs, budget));
+        if let Some(proof) = &search.plan {
+            return Ok(Some(proof.clone()));
+        }
     }
     if !plan || root.actions.len() == 1 {
         return Ok(None);
@@ -341,19 +359,35 @@ mod tests {
             cancelled: &AtomicBool::new(false),
             deadline: None,
         };
-        let plan = preview(&obs, preview_input(&result).unwrap(), &budget, true, false)
-            .unwrap()
-            .unwrap();
+        let plan = preview(
+            &obs,
+            preview_input(&result).unwrap(),
+            &budget,
+            true,
+            false,
+            &mut None,
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(plan["boundary"], "victory");
         assert!(plan["steps"][0].get("policy_probability").is_none());
         assert_eq!(before, hud::result(p, &result).unwrap());
         let mut stale = preview_input(&result).unwrap();
         stale.0[0].2["action"]["card"]["instance_id"] = json!(709);
-        assert!(preview(&obs, stale, &budget, true, true).is_err());
+        assert!(preview(&obs, stale, &budget, true, true, &mut None).is_err());
         for normal in [true, false] {
-            let win = preview(&obs, preview_input(&result).unwrap(), &budget, normal, true)
-                .unwrap()
-                .unwrap();
+            let mut trace = None;
+            let win = preview(
+                &obs,
+                preview_input(&result).unwrap(),
+                &budget,
+                normal,
+                true,
+                &mut trace,
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(trace.unwrap().plan.as_ref(), Some(&win));
             assert_eq!(win["lethal"], true);
             assert_eq!(win["boundary"], "victory");
             assert_eq!(before, hud::result(p, &result).unwrap());
