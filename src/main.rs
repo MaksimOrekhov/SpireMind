@@ -58,6 +58,8 @@ enum Mode {
     },
     /// Fixed small offline study with matched synthetic worlds. No live input.
     PlanScenarios,
+    /// Offline only. Compare A/B/C/D or time a search on sanitized captures.
+    PlanHybrid(live::planning::hybrid::Args),
     /// Paired simulator runs. No connection to the installed observer.
     PlanBenchmark {
         #[arg(long, value_enum, default_value = "iteration1")]
@@ -216,6 +218,7 @@ fn run(cli: Cli) -> Result<(Value, bool)> {
         Mode::Recommend { .. }
             | Mode::PlanTurn { .. }
             | Mode::PlanBenchmark { .. }
+            | Mode::PlanHybrid(_)
             | Mode::Benchmark { .. }
             | Mode::Compatibility { .. }
             | Mode::HeldOut { .. }
@@ -238,6 +241,10 @@ fn run(cli: Cli) -> Result<(Value, bool)> {
                 true,
             ))
         }
+        Mode::PlanHybrid(args) => live::planning::hybrid::study(
+            &mut model::LiveModels::new(net, cli.allchar_weights),
+            args,
+        ),
         Mode::PlanScenarios => {
             live::planning::study(&mut model::LiveModels::new(net, cli.allchar_weights))
         }

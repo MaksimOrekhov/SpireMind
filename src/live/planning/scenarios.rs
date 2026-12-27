@@ -25,7 +25,7 @@ fn failed() -> Failure {
 
 // Drive every continuation with the actual checkpoint, including intermediate
 // card selections. The original observation mask still applies after EndTurn.
-fn policy(net: &E2eNet, rm: &RunManager) -> Result<Action> {
+pub(super) fn policy(net: &E2eNet, rm: &RunManager) -> Result<Action> {
     let cs = rm.combat.as_ref().ok_or_else(failed)?;
     let mut snapshot = rm.clone();
     let mut driver = Driver::new(0);

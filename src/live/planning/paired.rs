@@ -76,6 +76,14 @@ fn times(v: &mut [f64]) -> Value {
 }
 
 fn mapped_root(net: &E2eNet, rm: &RunManager, d: &Decision) -> Result<(Root, Vec<usize>)> {
+    mapped_position(net, rm, d).map(|(root, map, _)| (root, map))
+}
+
+pub(super) fn mapped_position(
+    net: &E2eNet,
+    rm: &RunManager,
+    d: &Decision,
+) -> Result<(Root, Vec<usize>, Observation)> {
     let source = rm.combat.as_ref().ok_or_else(invalid)?;
     let frame = advisor_experiment::allchar_frame(rm, source)?;
     let obs = native_current::sanitize(&frame)?;
@@ -103,7 +111,7 @@ fn mapped_root(net: &E2eNet, rm: &RunManager, d: &Decision) -> Result<(Root, Vec
     if map.len() != d.actions.len() {
         return Err(invalid());
     }
-    Ok((root, map))
+    Ok((root, map, obs))
 }
 
 #[derive(Clone, Copy)]
