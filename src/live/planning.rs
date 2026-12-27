@@ -1,5 +1,6 @@
 //! Only sanitized positions reach planning. Run evaluation is offline only.
 mod display;
+pub(crate) mod lethal;
 pub(super) use display::{TurnSlot, display_worker, preview_input};
 pub(crate) mod hybrid;
 mod paired;

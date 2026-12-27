@@ -7,6 +7,13 @@ const LIMIT: Duration = Duration::from_millis(150);
 pub(in crate::live) struct Input(Vec<(usize, f64, Value)>);
 
 pub(in crate::live) fn preview_input(result: &Value) -> Option<Input> {
+    if result["status"] == "forced"
+        && result["context"] == "combat"
+        && result["forced_action_id"] == 0
+        && result["legal_actions"].as_array()?.len() == 1
+    {
+        return Some(Input(vec![(0, 1., result["legal_actions"][0].clone())]));
+    }
     if result["status"] != "ok" || result["context"] != "combat" {
         return None;
     }
@@ -14,7 +21,6 @@ pub(in crate::live) fn preview_input(result: &Value) -> Option<Input> {
     let ranked = result["recommendations"]
         .as_array()?
         .iter()
-        .take(3)
         .map(|p| {
             let id = usize::try_from(p["representative_action_id"].as_u64()?).ok()?;
             let prob = p["policy_probability"].as_f64()?;
@@ -51,7 +57,7 @@ impl TurnSlot {
     }
 }
 
-pub(in crate::live) fn display_worker(live: &Live) {
+pub(in crate::live) fn display_worker(live: &Live, plan: bool, find: bool) {
     let wake = live.plan_wake.as_ref().unwrap();
     loop {
         let ((job, input), token) = {
@@ -67,7 +73,8 @@ pub(in crate::live) fn display_worker(live: &Live) {
             cancelled: &token,
             deadline: Some(deadline),
         };
-        let result = std::panic::catch_unwind(|| preview(&job.observation, input, &budget));
+        let result =
+            std::panic::catch_unwind(|| preview(&job.observation, input, &budget, plan, find));
         let Ok(Ok(Some(plan))) = result else { continue };
         let mut l = live.latest.lock().unwrap();
         if l.display
@@ -85,7 +92,13 @@ pub(in crate::live) fn display_worker(live: &Live) {
     }
 }
 
-fn preview(obs: &Observation, input: Input, budget: &Budget) -> Result<Option<Value>> {
+fn preview(
+    obs: &Observation,
+    input: Input,
+    budget: &Budget,
+    plan: bool,
+    find: bool,
+) -> Result<Option<Value>> {
     budget.check()?;
     let _scope = Scope::enter(BUILD);
     if obs.context != contract::Context::Combat
@@ -114,6 +127,14 @@ fn preview(obs: &Observation, input: Input, budget: &Budget) -> Result<Option<Va
         details,
         priors,
     };
+    if find && let Some(proof) = lethal::live(&root, obs, budget) {
+        return Ok(Some(proof));
+    }
+    if !plan || root.actions.len() == 1 {
+        return Ok(None);
+    }
+    let mut root = root;
+    root.priors.truncate(3);
     // Informational only: a verified win or a line beginning with Instinct.
     // No conservative override, no transfer of the plan to the baseline.
     let s = search(&root, budget, Profile::Iteration1.settings())?;
@@ -125,6 +146,9 @@ fn preview(obs: &Observation, input: Input, budget: &Budget) -> Result<Option<Va
             .find(|l| l.root_action_id == root.greedy())
             .ok_or_else(invalid)?
     };
+    if find && line.boundary == Stop::Victory {
+        return Ok(None);
+    }
     replay_display(&root, line, budget)
 }
 
@@ -195,10 +219,18 @@ mod tests {
             cli.command,
             crate::Mode::Live {
                 hud_plan: false,
+                hud_lethal: false,
                 ..
             }
         ));
         assert!(crate::Cli::try_parse_from(args.into_iter().chain(["--hud-plan"])).is_err());
+        assert!(crate::Cli::try_parse_from(args.into_iter().chain(["--hud-lethal"])).is_err());
+        assert!(
+            crate::Cli::try_parse_from(
+                args.into_iter().chain(["--native-current", "--hud-lethal"])
+            )
+            .is_ok()
+        );
         assert!(
             crate::Cli::try_parse_from(args.into_iter().chain(["--native-current", "--hud-plan"]))
                 .is_ok()
@@ -309,7 +341,7 @@ mod tests {
             cancelled: &AtomicBool::new(false),
             deadline: None,
         };
-        let plan = preview(&obs, preview_input(&result).unwrap(), &budget)
+        let plan = preview(&obs, preview_input(&result).unwrap(), &budget, true, false)
             .unwrap()
             .unwrap();
         assert_eq!(plan["boundary"], "victory");
@@ -317,6 +349,14 @@ mod tests {
         assert_eq!(before, hud::result(p, &result).unwrap());
         let mut stale = preview_input(&result).unwrap();
         stale.0[0].2["action"]["card"]["instance_id"] = json!(709);
-        assert!(preview(&obs, stale, &budget).is_err());
+        assert!(preview(&obs, stale, &budget, true, true).is_err());
+        for normal in [true, false] {
+            let win = preview(&obs, preview_input(&result).unwrap(), &budget, normal, true)
+                .unwrap()
+                .unwrap();
+            assert_eq!(win["lethal"], true);
+            assert_eq!(win["boundary"], "victory");
+            assert_eq!(before, hud::result(p, &result).unwrap());
+        }
     }
 }

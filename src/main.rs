@@ -60,6 +60,8 @@ enum Mode {
     PlanScenarios,
     /// Offline only. Compare A/B/C/D or time a search on sanitized captures.
     PlanHybrid(live::planning::hybrid::Args),
+    /// Offline lethal proof and comparison on captures or a five-hero panel.
+    FindLethal(live::planning::lethal::Args),
     /// Paired simulator runs. No connection to the installed observer.
     PlanBenchmark {
         #[arg(long, value_enum, default_value = "iteration1")]
@@ -156,6 +158,9 @@ enum Mode {
         /// Separate, read-only simulation panel. Requires a plan-capable observer.
         #[arg(long, requires = "native_current")]
         hud_plan: bool,
+        /// Independently prove current-turn victories on the preview lane.
+        #[arg(long, requires = "native_current")]
+        hud_lethal: bool,
         #[arg(long, default_value_t = 9002, value_parser = clap::value_parser!(u16).range(1..))]
         port: u16,
         #[arg(long, default_value_t = 1500, value_parser = clap::value_parser!(u64).range(1000..=5000))]
@@ -219,6 +224,7 @@ fn run(cli: Cli) -> Result<(Value, bool)> {
             | Mode::PlanTurn { .. }
             | Mode::PlanBenchmark { .. }
             | Mode::PlanHybrid(_)
+            | Mode::FindLethal(_)
             | Mode::Benchmark { .. }
             | Mode::Compatibility { .. }
             | Mode::HeldOut { .. }
@@ -241,6 +247,10 @@ fn run(cli: Cli) -> Result<(Value, bool)> {
                 true,
             ))
         }
+        Mode::FindLethal(args) => live::planning::lethal::study(
+            &mut model::LiveModels::new(net, cli.allchar_weights),
+            args,
+        ),
         Mode::PlanHybrid(args) => live::planning::hybrid::study(
             &mut model::LiveModels::new(net, cli.allchar_weights),
             args,
@@ -349,6 +359,7 @@ fn run(cli: Cli) -> Result<(Value, bool)> {
         Mode::Live {
             native_current,
             hud_plan,
+            hud_lethal,
             port,
             ttl_ms,
             release_info,
@@ -377,6 +388,7 @@ fn run(cli: Cli) -> Result<(Value, bool)> {
                     build: &installed,
                     native_current,
                     hud_plan,
+                    hud_lethal,
                 },
             )?;
             Ok((json!({"status":"stopped"}), true))

@@ -47,10 +47,11 @@ internal sealed record SpireMindSuggestion(
 // No free-form markup, gameplay commands, policy scores or probability of victory.
 internal sealed record SpireMindTurn(
     int Version, SpireMindSuggestion[] Steps, string Boundary, int? EnergySpent,
-    int? EnergyLeft, int? PotionsUsed, int? Hp, int? Block, long? EnemyHp)
+    int? EnergyLeft, int? PotionsUsed, int? Hp, int? Block, long? EnemyHp, bool Lethal = false, int? HpLoss = null)
 {
     internal bool Valid() =>
         Version == 1 && Steps is { Length: >= 1 and <= 8 } &&
+        (Lethal ? Boundary == "victory" && HpLoss >= 0 && EnemyHp == 0 : HpLoss == null) &&
         (Steps.Length >= 2 || Boundary == "victory") &&
         Boundary is "end_turn" or "victory" or "unknown" or "choice" or "prefix" or "unmapped" or "depth" &&
         Hp > 0 && Block >= 0 && EnergySpent >= 0 && EnergyLeft >= 0 && EnemyHp >= 0 &&

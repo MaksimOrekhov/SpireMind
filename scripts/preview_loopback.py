@@ -32,7 +32,9 @@ def sample(args, mode, paths, references):
         listener.settimeout(10)
         cmd = [str(args.exe.resolve()), 'live', '--native-current', '--release-info',
                str(args.release_info), '--port', str(listener.getsockname()[1]), '--json']
-        if mode != 'off':
+        if mode in ('lethal', 'both'):
+            cmd.append('--hud-lethal')
+        if mode not in ('off', 'lethal'):
             cmd.append('--hud-plan')
         proc = subprocess.Popen(cmd, stdout=stdout,
                                 creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
@@ -58,12 +60,18 @@ def sample(args, mode, paths, references):
                           advice['status'] in ('ok', 'forced', 'blocked'), 'baseline must lead')
                     latency.append(advice['receive_to_result_ms'])
                     counts[advice.get('reason') or advice['status']] += 1
-                    if select.select([sock], [], [], .19 if advice['status'] == 'ok' else .01)[0]:
+                    if select.select([sock], [], [], .19 if mode in ('on','lethal','both') else .01)[0]:
                         p = json.loads(stream.readline())
                         extra.append(1000 * (perf_counter()-start))
                         check(p['action'] == 'spiremind_hud' and p['status'] == 'plan' and
                               p['request_id'] == pos['request_id'] and p['state_id'] == i and
-                              mode == 'on' and advice['status'] == 'ok', 'unexpected plan')
+                              mode in ('on', 'lethal', 'both') and advice['status'] in ('ok', 'forced'), 'unexpected plan')
+                        if p['plan'].get('lethal'):
+                            check(mode in ('lethal', 'both') and p['plan']['boundary'] == 'victory' and
+                                  p['plan']['enemy_hp'] == 0 and p['plan']['hp'] > 0, 'invalid lethal')
+                            counts['proof'] += 1
+                        else:
+                            check(mode != 'lethal', 'unexpected partial plan')
                         counts[p['plan']['boundary']] += 1
                         counts['multi'] += len(p['plan']['steps']) >= 2
                         plans.write(json.dumps(p) + '\n')
@@ -88,10 +96,18 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ('exe', 'release_info', 'archive', 'output'):
         parser.add_argument(name, type=Path)
+    parser.add_argument('--lethal', action='store_true')
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=False)
     panel, paths, _ = read_panel(args.archive/'act3-review-events.jsonl',
                                  args.archive/'captures', Counter(ok=273, forced=12), set())
+    if args.lethal:
+        off = sample(args, 'off', paths, panel.values())
+        for mode in ('lethal', 'both'):
+            enabled = sample(args, mode, paths, panel.values())
+            for a, b in zip(off, enabled, strict=True):
+                check(a['status'] == b['status'] and same_policy(a, b), 'changed baseline')
+        return
     off = sample(args, 'off', paths[:12], panel.values())
     old = sample(args, 'old', paths[:12], panel.values())
     on = sample(args, 'on', paths, panel.values())
