@@ -37,7 +37,7 @@ impl AncientFailures {
                     )
                 })
                 .unwrap_or("combat_choice");
-            let detail = json!({"adapter":"sm04.10-v1","upstream":model::REVISION,"engine":model::BUILD.as_str(),
+            let detail = json!({"adapter":"sm04.11-v1","upstream":model::REVISION,"engine":model::BUILD.as_str(),
                 "screen":screen,"character":id(&raw["run_state"]["character"]),
                 "act":integer(&raw["act"]),"floor":integer(&raw["floor"]),
                 "source":id(&source["id"]),"kind":match source["kind"].as_str(){
@@ -47,6 +47,38 @@ impl AncientFailures {
                 "min":integer(&raw["min_select"]),"max":integer(&raw["max_select"]),
                 "cancel":raw["can_cancel"].as_bool(),"confirm":raw["can_confirm"].as_bool()});
             return self.remember(raw, event, "combat_choice_diagnostic", detail);
+        }
+        if matches!(raw["advice_for"].as_str(), Some("treasure" | "card_select"))
+            || matches!(
+                raw["offer_source"].as_str(),
+                Some("ROOM_FULL_OF_CHEESE" | "SELF_HELP_BOOK" | "treasure")
+            )
+        {
+            let options = rows(
+                if raw["run_offers"].is_array() {
+                    &raw["run_offers"]
+                } else if raw["cards"].is_array() {
+                    &raw["cards"]
+                } else {
+                    &raw["options"]
+                },
+                128,
+            )
+            .iter()
+            .map(|o| id(&o["id"]))
+            .collect::<Vec<_>>();
+            let screen = match raw["screen"].as_str() {
+                Some("NSimpleCardSelectScreen") => "NSimpleCardSelectScreen",
+                Some("NDeckEnchantSelectScreen") => "NDeckEnchantSelectScreen",
+                _ if raw["advice_for"] == "treasure" || raw["offer_source"] == "treasure" => {
+                    "NTreasureRoom"
+                }
+                _ => "grid",
+            };
+            let detail = json!({"adapter":"sm04.11-v1","act":integer(&raw["act"]), "floor":integer(&raw["floor"]),
+                "source":id(&raw["offer_source"]).or_else(||id(&raw["source_model"])),"event_id":id(&raw["event_id"]),"screen":screen,
+                "selected":integer(&raw["selected_count"]),"min":integer(&raw["min_select"]),"max":integer(&raw["max_select"]),"options":options});
+            return self.remember(raw, event, "screen_diagnostic", detail);
         }
         if raw["ancient_id"].is_null()
             && !matches!(

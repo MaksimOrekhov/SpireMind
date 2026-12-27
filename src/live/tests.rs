@@ -17,6 +17,7 @@ use clap::Parser;
 mod cold_start;
 mod combat_choice;
 mod event;
+mod regression_411;
 mod rest;
 mod rewards;
 mod shop;
@@ -225,6 +226,25 @@ fn native_current_keeps_test_subjects_observed_respawn_decision() {
         engine::checked_actions(&obs, &restored).unwrap().0,
         expected
     );
+    let powers = raw["enemies"][0]["powers"].as_array_mut().unwrap();
+    let power = powers.iter_mut().find(|p| p["id"] == "ADAPTABLE").unwrap();
+    power["id"] = json!("ADAPTABLE_POWER");
+    let obs = native_current::sanitize(&raw).unwrap();
+    let restored = engine::reconstruct(&obs).unwrap();
+    assert_eq!(
+        engine::checked_actions(&obs, &restored).unwrap().0,
+        expected
+    );
+    for (field, bad) in [
+        ("is_hittable", json!(true)),
+        ("hp", json!(1)),
+        ("intents", json!([])),
+        ("powers", json!([])),
+    ] {
+        let mut enemy = raw["enemies"][0].clone();
+        enemy[field] = bad;
+        assert!(!native_current::awaiting_test_subject_respawn(&enemy));
+    }
     raw["enemies"][0]["current_move"] = json!("BITE_MOVE");
     assert_eq!(
         native_current::sanitize(&raw).err().unwrap().code,

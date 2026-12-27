@@ -77,6 +77,9 @@ def prepare(output, native_current, hud=False):
             patch = ROOT / "patches/spire-mentor-advanced-choice.patch"
             subprocess.run(["git", "apply", "--check", str(patch)], cwd=source, env=env, check=True)
             subprocess.run(["git", "apply", str(patch)], cwd=source, env=env, check=True)
+            patch = ROOT / "patches/spire-mentor-live-regression.patch"
+            subprocess.run(["git", "apply", "--check", str(patch)], cwd=source, env=env, check=True)
+            subprocess.run(["git", "apply", str(patch)], cwd=source, env=env, check=True)
             for name in ("SpireMindHud.cs", "SpireMindHudProtocol.cs", "SpireMindShop.cs", "SpireMindRest.cs", "SpireMindEvent.cs", "SpireMindCombatChoice.cs", "SpireMindRunOffers.cs"):
                 (mod / name).write_bytes((ROOT / "patches" / name).read_bytes())
             # HUD startup returns before the normal upstream patch registrations.

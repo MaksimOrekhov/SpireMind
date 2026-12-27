@@ -460,7 +460,7 @@ pub(super) fn awaiting_test_subject_respawn(enemy: &Value) -> bool {
         && enemy["current_move"] == "RESPAWN_MOVE"
         && enemy["powers"].as_array().is_some_and(|powers| {
             powers.iter().any(|power| {
-                norm_id(&power["id"]) == "ADAPTABLE"
+                matches!(power["id"].as_str(), Some("ADAPTABLE" | "ADAPTABLE_POWER"))
                     && power["amount"].as_i64().is_some_and(|n| n > 0)
             })
         })

@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Godot;
+using System.Reflection;
+using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.CardSelection;
 using MegaCrit.Sts2.Core.AutoSlay.Helpers;
 using MegaCrit.Sts2.Core.Context;
@@ -124,6 +126,68 @@ internal static partial class SimScreenAdvice
         bool neow = ev.Id.Entry == "NEOW";
         return BuildRunOffer(room, run, player, neow ? "neow" : "relic", neow ? "NEOW" : "ancient",
             rows, nodes, witnessOnly, offerIdentity: ev, ancientId: ev.Id.Entry);
+    }
+
+    private static SimScreenDecision? ObservedChest(NTreasureRoom room, List<NTreasureRoomRelicHolder> holders, bool witnessOnly)
+    {
+        if (holders.Count != 1 || SimMp.PlayerCount != 1 ||
+            room.ProceedButton is not { } proceed || !GodotObject.IsInstanceValid(proceed) ||
+            SafeRelicModel(holders[0].Relic) is not { } relic ||
+            RunManager.Instance.DebugOnlyGetState() is not { } run || LocalContext.GetMe(run) is not { } player)
+            return null;
+        var row = OfferRow(0, relic, relic.Title.GetFormattedText(), relic.Id.Entry);
+        row["can_skip"] = proceed.IsEnabled && proceed.IsVisibleInTree();
+        return BuildRunOffer(room, run, player, "chest", "treasure", new() { row },
+            new() { ChestRelicFrame(holders[0]) }, witnessOnly, offerIdentity: room);
+    }
+
+    private static SimScreenDecision? DescribeEventGrid(NCardGridSelectionScreen screen, bool witnessOnly)
+    {
+        if (screen is not (NSimpleCardSelectScreen or NDeckEnchantSelectScreen) ||
+            SimMp.PlayerCount != 1 || !screen.IsVisibleInTree() ||
+            RunManager.Instance.DebugOnlyGetState() is not { CurrentRoom: EventRoom room } run ||
+            room.LocalMutableEvent is not { } ev || LocalContext.GetMe(run) is not { } player ||
+            ObservedSelectionPrefs(screen) is not { Cancelable: false } prefs ||
+            SelectedCards(screen) is not { } selected)
+            return null;
+        if (screen is NDeckEnchantSelectScreen && ev.Id.Entry == "SELF_HELP_BOOK" &&
+            prefs.MinSelect == 1 && prefs.MaxSelect == 1 && selected.Count == 0)
+        {
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+            var type = typeof(NDeckEnchantSelectScreen);
+            if (type.GetField("_enchantment", flags)?.GetValue(screen) is not EnchantmentModel enchant ||
+                type.GetField("_enchantmentAmount", flags)?.GetValue(screen) is not { } amount ||
+                amount is not 2 ||
+                enchant.Id.Entry is not ("SHARP" or "NIMBLE" or "SWIFT") ||
+                ObservedDeckChoices(screen, player, _ => true) is not { } grid)
+                return null;
+            foreach (var row in grid.Rows) row["enabled"] = true;
+            return BuildRunOffer(screen, run, player, enchant.Id.Entry.ToLowerInvariant(), ev.Id.Entry,
+                grid.Rows, grid.Nodes, witnessOnly, offerIdentity: screen);
+        }
+        if (screen is not NSimpleCardSelectScreen || ev.Id.Entry != "ROOM_FULL_OF_CHEESE" ||
+            prefs.MinSelect != 2 || prefs.MaxSelect != 2 || selected.Count > 1 ||
+            DeckChoiceCards?.GetValue(screen) is not IEnumerable<CardModel> offered)
+            return null;
+        var cards = offered.ToArray();
+        if (cards.Length != 8 || selected.Any(s => !cards.Any(c => ReferenceEquals(c, s))))
+            return null;
+        var holders = SelectableHolders(screen).Where(h => h.IsVisibleInTree()).ToArray();
+        var rows = new List<Dictionary<string, object?>>();
+        var nodes = new List<Control?>();
+        foreach (var card in cards)
+        {
+            var picked = selected.Contains(card);
+            var holder = holders.FirstOrDefault(h => ReferenceEquals(h.CardModel, card));
+            if (!picked && holder == null) return null;
+            var row = OfferRow(rows.Count, card, card.Title, card.Id.Entry);
+            AddShopCardFields(row, card);
+            row["picked"] = picked;
+            rows.Add(row);
+            nodes.Add(holder);
+        }
+        return BuildRunOffer(screen, run, player, "gorge", ev.Id.Entry, rows, nodes, witnessOnly,
+            offerIdentity: screen);
     }
 
     private static SimScreenDecision? DescribeAncientGrid(NCardGridSelectionScreen screen, bool witnessOnly)

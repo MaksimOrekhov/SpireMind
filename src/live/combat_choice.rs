@@ -434,7 +434,16 @@ pub(super) fn prepare(obs: &Observation) -> Result<(RunManager, Vec<Value>, Vec<
     let discard = fight.player.discard.clone();
     let exhaust = fight.player.exhaust.clone();
     let mut rng = (fight.rng.clone(), fight.run_rng.clone());
-    let powers: Vec<_> = fight.powers.iter().cloned().collect();
+    // BeforeCardPlayed arms transient counters without changing public power stacks.
+    // Predict exactly this upstream transition on an isolated copy. The actual
+    // action still runs once, and all other power mutations remain disallowed.
+    let powers = if b["source"]["id"] == "HOLOGRAM" {
+        let mut expected = fight.clone();
+        sts2_core::hooks::arm_storm_snapshot(&mut expected);
+        expected.powers
+    } else {
+        fight.powers.clone()
+    };
     let relics = fight.relics.clone();
     let played = if matches!(b["source"]["kind"].as_str(), Some("relic" | "power")) {
         open_turn_start(&before, &mut run, b)?;

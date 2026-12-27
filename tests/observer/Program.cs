@@ -229,6 +229,18 @@ Check(combatChoiceKey != SpireMindCurrent.CombatChoiceKey(100, combatChoiceScree
 Check(SpireMindCurrent.ScreenKey("combat_choice", combatChoiceKey, new()) is null, "closed combat choice cannot confirm");
 var rewardOffer = new Dictionary<string, object> { ["offer_kind"] = "relic", ["offer_source"] = "boss",
     ["run_offers"] = new[] { 21, 22, 23 } };
+var grantPick = new Dictionary<string, object> { ["instance_id"] = 23, ["picked"] = false };
+var grantScreen = new Dictionary<string, object> { ["offer_kind"] = "gorge",
+    ["offer_source"] = "ROOM_FULL_OF_CHEESE", ["run_offers"] = new[] { grantPick } };
+string beforeGrant = SpireMindCurrent.RunOfferKey(grantScreen, new { Floor = 14 });
+grantPick["picked"] = true;
+Check(beforeGrant != SpireMindCurrent.RunOfferKey(grantScreen, new { Floor = 14 }),
+    "choosing a grant card invalidates the first recommendation even before the deck changes");
+combatChoiceScreen["source"] = new { kind = "potion", id = "TOUCH_OF_INSANITY", slot = 1 };
+var pendingPotionKey = SpireMindCurrent.CombatChoiceKey(100, combatChoiceScreen);
+combatChoiceScreen["source"] = new { kind = "potion", id = "TOUCH_OF_INSANITY", slot = 0 };
+Check(pendingPotionKey != SpireMindCurrent.CombatChoiceKey(100, combatChoiceScreen),
+    "a different potion slot must retire the hand highlight");
 string runOfferKey = SpireMindCurrent.RunOfferKey(rewardOffer, new { Floor = 14 });
 Check(SpireMindCurrent.ScreenKey("run_offer", runOfferKey, rewardOffer) == runOfferKey,
     "native offer can confirm by witness");

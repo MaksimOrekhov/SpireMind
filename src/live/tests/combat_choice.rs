@@ -514,6 +514,7 @@ fn combat_choice_expanded_model_smoke_uses_hand_and_visible_pile_sources() {
             true,
             true,
         ),
+        (CharacterId::Defect, CardId::Hologram, "return", true, false),
         (CharacterId::Defect, CardId::Dredge, "return", true, false),
         (
             CharacterId::Silent,
@@ -1196,5 +1197,139 @@ fn combat_choice_power_model_smoke() {
         check_choice_parity(models.selected(hero).unwrap(), &raw, &mut oracle);
         raw["max_select"] = json!(1);
         assert!(combat_choice::sanitize(&raw).is_err());
+    }
+}
+
+#[test]
+#[ignore = "local Defect A6 session and AllChar weights"]
+fn a6_pending_reconstruction() {
+    let _scope = Scope::enter(model::BUILD);
+    let pin = model::Checkpoint::AllChar;
+    let net = model::load_checkpoint(pin, &pin.default_weights()).unwrap();
+    let events =
+        std::fs::read_to_string(super::regression_411::session().join("events.jsonl")).unwrap();
+    for (i, prompt) in [(257, 260), (958, 961), (1023, 1024)] {
+        let mut before = super::regression_411::capture(i);
+        let potion = i == 1023;
+        let mut original =
+            engine::reconstruct(&native_current::sanitize(&before).unwrap()).unwrap();
+        let f = original.combat.as_ref().unwrap();
+        let mut ids = std::collections::BTreeMap::new();
+        for (uid, row) in f.player.hand.iter().zip(before["hand"].as_array().unwrap()) {
+            ids.insert(uid.get(), row["instance_id"].clone());
+        }
+        let (source, kind, candidates, play) = if potion {
+            (
+                json!({"kind":"potion","slot":1,"id":"TOUCH_OF_INSANITY"}),
+                "free",
+                before["hand"].as_array().unwrap().clone(),
+                RunAction::DrinkPotion {
+                    potion_slot: 1,
+                    target: None,
+                },
+            )
+        } else {
+            let diag = events
+                .lines()
+                .map(|l| serde_json::from_str::<Value>(l).unwrap())
+                .find(|e| e["position"]["state_id"] == prompt && e["status"] == "blocked")
+                .unwrap();
+            let choices = diag["combat_choice_diagnostic"]["options"]
+                .as_array()
+                .unwrap();
+            assert_eq!(choices.len(), f.player.discard.len());
+            for (uid, row) in f
+                .player
+                .discard
+                .iter()
+                .zip(before["discard_pile"]["cards"].as_array_mut().unwrap())
+            {
+                let card = sts2_core::card_by_uid(&f.cards, *uid).unwrap();
+                let option = &choices[ids.len() - f.player.hand.len()];
+                assert_eq!(option["id"], card.card_id.to_python_name());
+                assert_eq!(option["upgrade_level"], card.upgrade_level());
+                row["instance_id"] = option["instance_id"].clone();
+                ids.insert(uid.get(), row["instance_id"].clone());
+            }
+            let idx = before["hand"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .position(|v| v["id"] == "HOLOGRAM")
+                .unwrap();
+            (
+                json!({"id":"HOLOGRAM","instance_id":before["hand"][idx]["instance_id"],"upgrade_level":0,"target_id":null}),
+                "return",
+                choices
+                    .iter()
+                    .zip(before["discard_pile"]["cards"].as_array().unwrap())
+                    .map(|(choice, card)| {
+                        let mut o = choice.clone();
+                        o["name"] = card["name"].clone();
+                        o
+                    })
+                    .collect::<Vec<_>>(),
+                RunAction::PlayCard {
+                    hand_idx: idx,
+                    target: None,
+                },
+            )
+        };
+        let _ = original.take_action(play);
+        let f = original.combat.as_ref().unwrap();
+        let mut sim_rows = vec![];
+        for opt in &f.pending_choice.as_ref().unwrap().options {
+            let uid = opt.card_uid.unwrap().get();
+            let mut row = candidates
+                .iter()
+                .find(|r| r["instance_id"] == ids[&uid])
+                .unwrap()
+                .clone();
+            row["instance_id"] = json!(uid + 1);
+            sim_rows.push(row);
+        }
+        let (mut raw, mut oracle) = observed_pending(&original, before, source, &sim_rows, kind, 2);
+        raw["state_id"] = json!(prompt);
+        for x in raw["current"]["hand"].as_array_mut().unwrap() {
+            *x = ids[&(x.as_u64().unwrap() as u32 - 1)].clone();
+        }
+        for row in raw["cards"].as_array_mut().unwrap() {
+            row["instance_id"] = ids[&(row["instance_id"].as_u64().unwrap() as u32 - 1)].clone();
+        }
+        if !potion {
+            raw["cards"] = json!(candidates);
+        }
+        eprintln!("checking pending {i}");
+        check_choice_parity(&net, &raw, &mut oracle);
+    }
+}
+
+#[test]
+#[ignore = "requires original checkpoints"]
+fn hologram_model_smoke() {
+    let _scope = Scope::enter(model::BUILD);
+    let pin = model::Checkpoint::AllChar;
+    let net = model::load_checkpoint(pin, &pin.default_weights()).unwrap();
+    for upgraded in [true, false] {
+        for extra in 0..=2 {
+            let (mut run, _) = before_play_from(
+                real_opening(CharacterId::Defect),
+                CardId::Hologram,
+                upgraded,
+                true,
+            );
+            let f = run.combat.as_mut().unwrap();
+            for _ in 0..extra {
+                f.player.hand.push(f.player.draw.pop().unwrap());
+            }
+            let (mut raw, mut oracle) = observed_play(&mut run, "return", true, false, 2);
+            check_choice_parity(&net, &raw, &mut oracle);
+            raw["cards"][0]["instance_id"] = raw["cards"][1]["instance_id"].clone();
+            assert!(
+                combat_choice::sanitize(&raw)
+                    .and_then(|obs| combat_choice::prepare(&obs))
+                    .is_err()
+            );
+        }
     }
 }

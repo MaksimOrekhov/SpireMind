@@ -93,6 +93,11 @@ internal static partial class SimScreenAdvice
         return BuildObservedCombatChoice(hand, pending, mounted, witnessOnly, picked, canConfirm ? confirm : null);
     }
 
+    private static readonly FieldInfo? ChoicePile = typeof(NCombatPileCardSelectScreen)
+        .GetField("_pile", BindingFlags.Instance | BindingFlags.NonPublic);
+    private static readonly FieldInfo? ChoicePileFilter = typeof(NCombatPileCardSelectScreen)
+        .GetField("_filter", BindingFlags.Instance | BindingFlags.NonPublic);
+
     private static SimScreenDecision? DescribeObservedCombatPileChoice(NCardGridSelectionScreen screen, bool witnessOnly)
     {
         if (screen is not NCombatPileCardSelectScreen ||
@@ -100,9 +105,25 @@ internal static partial class SimScreenAdvice
             ObservedSelectionPrefs(screen) is not { } prefs || prefs.Prompt.LocEntryKey != pending.Contract.Prompt ||
             !pending.Contract.Matches(prefs, pending.Upgrade, pending.HandSize) || prefs.Cancelable ||
             SelectedCards(screen) is not { } selected || selected.Count > prefs.MaxSelect ||
-            DeckChoiceCards?.GetValue(screen) is not IEnumerable<CardModel> offered)
+            ChoicePile?.GetValue(screen) is not { } pile ||
+            ChoicePileFilter?.GetValue(screen) is not Func<CardModel, bool> filter ||
+            (pending.Card?.Owner ?? (pending.Action as UsePotionAction)?.Player)?.PlayerCombatState is not { } pcs)
             return null;
+        // NCombatPileCardSelectScreen.Create sets the base _cards to Array.Empty.
+        // Match the live pile and its own predicate, including virtualized rows.
+        // For draw selections read only the mounted offers, never pile order.
         var holders = SelectableHolders(screen).Where(holder => holder.IsVisibleInTree()).ToArray();
+        CardModel[] offered;
+        if (pending.Contract.Pile == "discard_pile" && ReferenceEquals(pile, pcs.DiscardPile))
+            offered = pcs.DiscardPile.Cards.Where(filter).ToArray();
+        else if (pending.Contract.Pile == "draw_pile" && ReferenceEquals(pile, pcs.DrawPile))
+            offered = holders.Select(h => h.CardModel!).Concat(selected).ToArray();
+        else return null;
+        var unique = new HashSet<CardModel>(offered, ReferenceEqualityComparer.Instance);
+        if (unique.Count != offered.Length || !selected.All(unique.Contains) ||
+            holders.Any(h => h.CardModel == null || !unique.Contains(h.CardModel)) ||
+            holders.Select(h => h.CardModel).Distinct(ReferenceEqualityComparer.Instance).Count() != holders.Length)
+            return null;
         // The game tracks a set. A single pick has unambiguous order; for
         // longer selections use the click witness, never HashSet iteration.
         var picked = pending.OrderedSelection(selected);
@@ -131,6 +152,8 @@ internal static partial class SimScreenAdvice
     {
         private static IEnumerable<MethodBase> TargetMethods()
         {
+            yield return AccessTools.Method(typeof(NSimpleCardSelectScreen), "OnCardClicked");
+            yield return AccessTools.Method(typeof(NDeckEnchantSelectScreen), "OnCardClicked");
             yield return AccessTools.Method(typeof(NPlayerHand), "OnSelectModeConfirmButtonPressed");
             yield return AccessTools.Method(typeof(NChooseACardSelectionScreen), "SelectHolder");
             yield return AccessTools.Method(typeof(NChooseACardSelectionScreen), "OnSkipButtonReleased");

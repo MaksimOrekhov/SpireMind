@@ -277,7 +277,7 @@ internal sealed partial class SimAdvisor
             ev.IsVisibleInTree(),
         "run_offer" => !SimRoomNodes.MapOpen() && _hudLease?.Screen is CanvasItem offer &&
             GodotObject.IsInstanceValid(offer) && offer.IsVisibleInTree() &&
-            (offer is NEventRoom ? !SimRoomNodes.OverlayUp() : SimScreenAdvice.SpireMindRewardIsTop(offer)),
+            (offer is NEventRoom or MegaCrit.Sts2.Core.Nodes.Rooms.NTreasureRoom ? !SimRoomNodes.OverlayUp() : SimScreenAdvice.SpireMindRewardIsTop(offer)),
         _ => false,
     };
 }
@@ -665,7 +665,7 @@ internal sealed partial class SimHud
                     break;
                 }
                 if (!VisibleSpireMindOption(screen, offerIndex))
-                    return screen.State["offer_source"] as string == "ancient_grid";
+                    return screen.State["offer_source"] as string is "ancient_grid" or "SELF_HELP_BOOK";
                 key = offerIndex;
                 kind = MarkKind.ScreenOption;
                 break;

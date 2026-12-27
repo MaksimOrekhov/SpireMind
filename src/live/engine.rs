@@ -49,6 +49,8 @@ pub(super) enum Action {
     RestOption(u64),
     SmithCard(u64),
     EventChoice(u64),
+    Grant(u64),
+    Enchant(u64),
     BossRelic(u64),
     PotionSwap(Option<u64>),
 }
@@ -80,6 +82,8 @@ impl Action {
             Some("rest_option") => Ok(Self::RestOption(index("idx")?)),
             Some("smith_card" | "upgrade_deck_card") => Ok(Self::SmithCard(index("idx")?)),
             Some("event_choice") => Ok(Self::EventChoice(index("idx")?)),
+            Some("grant_deck_card") => Ok(Self::Grant(index("idx")?)),
+            Some("enchant_deck_card") => Ok(Self::Enchant(index("idx")?)),
             Some("pick_boss_relic") => Ok(Self::BossRelic(index("idx")?)),
             Some("potion_swap") => Ok(Self::PotionSwap(optional("discard_slot")?)),
             _ => Err(coverage("Engine action has no supported mapping")),
@@ -723,6 +727,15 @@ pub(super) fn reconstruct(obs: &Observation) -> Result<RunManager> {
 // on private, newly allocated state before a single peek.
 pub fn advise(net: &E2eNet, obs: &Observation) -> Result<Value> {
     let _scope = Scope::enter(BUILD);
+    if obs.context == Context::RunOffer && obs.board["offer_kind"] == "chest" {
+        let row = rewards::chest(&obs.board)?;
+        let only = sts2_advisor::instinct::lone_option(&row);
+        return Ok(
+            json!({"status":"forced","forced_action_id":0,"legal_actions":[{"action_id":0,"action":{
+             "kind":"run_offer","offer_index":only["best"]["index"],"instance_id":row["instance_id"],"id":row["id"],"name":row["name"]
+            }}]}),
+        );
+    }
     if let Some(result) = entrance_action(obs)? {
         return Ok(result);
     }
@@ -735,6 +748,24 @@ pub fn advise(net: &E2eNet, obs: &Observation) -> Result<Value> {
     let (rows, actions) = checked_actions(obs, &rm)?;
     if actions.len() == 1 {
         return Ok(json!({"status":"forced","legal_actions":actions,"forced_action_id":0}));
+    }
+    // Equivalent copies in an enchant grid can collapse to one upstream class.
+    // Preserve all visible instances and use only the driver's own representative.
+    if obs.context == Context::RunOffer
+        && matches!(
+            rewards::dtype(&obs.board),
+            Some(sts2_e2e::contracts::dt::CARD_ENCHANT | sts2_e2e::contracts::dt::CARD_GRANT)
+        )
+    {
+        let mut driver = Driver::new(0);
+        driver.set_grant_picked(rewards::picked(&obs.board) as i64);
+        if let Next::Forced(f) = driver.peek(&mut rm.clone()) {
+            let id = rows
+                .as_array()
+                .and_then(|actions| actions.iter().position(|a| *a == f.action))
+                .ok_or_else(|| coverage("Unknown forced event grid action"))?;
+            return Ok(json!({"status":"forced","legal_actions":actions,"forced_action_id":id}));
+        }
     }
     let decision = checked_decision(obs, &mut rm, &rows)?;
     let (logits, forward) = if obs.context == Context::Combat {
@@ -811,7 +842,13 @@ pub(super) fn checked_decision(
     rm: &mut RunManager,
     rows: &Value,
 ) -> Result<Box<sts2_e2e::env::Decision>> {
-    let Next::Decision(decision) = Driver::new(0).peek(rm) else {
+    let mut driver = Driver::new(0);
+    if obs.context == Context::RunOffer
+        && rewards::dtype(&obs.board) == Some(sts2_e2e::contracts::dt::CARD_GRANT)
+    {
+        driver.set_grant_picked(rewards::picked(&obs.board) as i64);
+    }
+    let Next::Decision(decision) = driver.peek(rm) else {
         return Err(coverage(
             "Upstream did not expose a scored decision for the full action set",
         ));

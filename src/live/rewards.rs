@@ -24,6 +24,8 @@ pub(super) fn dtype(board: &Value) -> Option<u8> {
         "neow" => dt::NEOW,
         "ancient_remove" => dt::CARD_REMOVE,
         "ancient_upgrade" => dt::CARD_UPGRADE,
+        "gorge" => dt::CARD_GRANT,
+        "sharp" | "nimble" | "swift" => dt::CARD_ENCHANT,
         "bundle" => dt::CARD_BUNDLE,
         "potion_swap" => dt::POTION_SWAP,
         _ => return None,
@@ -110,7 +112,49 @@ fn validate_pool(board: &Value, run: &RunManager, ids: &[String]) -> Result<()> 
     Ok(())
 }
 
+pub(super) fn picked(board: &Value) -> usize {
+    board["run_offers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|row| row["picked"] == true)
+        .count()
+}
+
+// Single-player treasure follows InstinctAdvisor::dispatch_unloaded. This is
+// a UI fact only while no independent skip is available, never a policy row.
+pub(super) fn chest(board: &Value) -> Result<Value> {
+    let rows = list(board, "run_offers", 16)?;
+    if board["current_room"] != "Treasure"
+        || board["offer_source"] != "treasure"
+        || rows.len() != 1
+        || board["ancient_id"] != Value::Null
+    {
+        return Err(fail("Unsupported treasure surface"));
+    }
+    let row = &rows[0];
+    let id = string(row, "id")?;
+    let instance = number(row, "instance_id", i64::MAX as u64)?;
+    if instance == 0
+        || row["index"] != 0
+        || row["enabled"] != true
+        || row["can_skip"] != false
+        || graft::resolve_relic_id(id, crate::model::BUILD).is_none()
+    {
+        return Err(fail(
+            "Chest has a skip, an unknown relic or no verified holder",
+        ));
+    }
+    Ok(
+        json!({"index":0,"id":id,"name":string(row,"name")?,"enabled":true,"instance_id":instance,"can_skip":false}),
+    )
+}
+
 pub(super) fn project(board: &mut Value) -> Result<()> {
+    if board["offer_kind"] == "chest" {
+        board["run_offers"] = json!([chest(board)?]);
+        return Ok(());
+    }
     if board["offer_kind"] == "unsupported_grid" {
         return Err(fail(
             "Unsupported Ancient deck prompt, count or cancellation mode",
@@ -123,6 +167,8 @@ pub(super) fn project(board: &mut Value) -> Result<()> {
         (dt::BOSS_RELIC, "boss" | "ancient")
             | (dt::NEOW, "NEOW")
             | (dt::CARD_REMOVE | dt::CARD_UPGRADE, "ancient_grid")
+            | (dt::CARD_GRANT, "ROOM_FULL_OF_CHEESE")
+            | (dt::CARD_ENCHANT, "SELF_HELP_BOOK")
             | (dt::CARD_BUNDLE, "bundle")
             | (dt::POTION_SWAP, "reward")
     ) {
@@ -133,7 +179,23 @@ pub(super) fn project(board: &mut Value) -> Result<()> {
     if grid {
         witness(board)?;
     }
-    let rows = list(board, "run_offers", if grid { 128 } else { 16 })?;
+    if matches!(decision, dt::CARD_GRANT | dt::CARD_ENCHANT) && board["current_room"] != "Event" {
+        return Err(fail("Expected an active event grid"));
+    }
+    let rows = list(
+        board,
+        "run_offers",
+        if grid || decision == dt::CARD_ENCHANT {
+            128
+        } else {
+            16
+        },
+    )?;
+    if (decision == dt::CARD_GRANT && (rows.len() != 8 || picked(board) > 1))
+        || (decision == dt::CARD_ENCHANT && rows.len() < 2)
+    {
+        return Err(fail("Unexpected event grid size or selection"));
+    }
     if rows.is_empty()
         || (matches!(decision, dt::NEOW) && rows.len() != 3)
         || (source == "ancient" && rows.len() != 3)
@@ -148,7 +210,12 @@ pub(super) fn project(board: &mut Value) -> Result<()> {
         }
         let mut projected = json!({"index":index,"instance_id":instance,"name":name,"enabled":true});
         match decision {
-            dt::CARD_REMOVE | dt::CARD_UPGRADE => {
+            dt::CARD_GRANT=>{
+                super::shop::card_fields(row,&mut projected)?;
+                if !row["enchantment"].is_null(){return Err(fail("Unsupported grant modifier"));}
+                projected["picked"]=json!(boolean(row,"picked")?);
+            }
+            dt::CARD_REMOVE | dt::CARD_UPGRADE | dt::CARD_ENCHANT => {
                 super::shop::card_fields(row,&mut projected)?;
                 projected["deck_index"]=json!(number(row,"deck_index",127)?);
             }
@@ -216,6 +283,45 @@ pub(super) fn project(board: &mut Value) -> Result<()> {
 pub(super) fn reconstruct(board: &Value, run: &mut RunManager) -> Result<()> {
     let rows = list(board, "run_offers", 128)?;
     match dtype(board).ok_or_else(|| fail("Unknown native decision"))? {
+        dt::CARD_ENCHANT => {
+            let (name, ty) = match string(board, "offer_kind")? {
+                "sharp" => ("SHARP", "Attack"),
+                "swift" => ("SWIFT", "Power"),
+                "nimble" => ("NIMBLE", "Skill"),
+                _ => return Err(fail("Unexpected enchantment")),
+            };
+            graft::queue_deck_enchant_of_types(run, name, 2, false, 1, Some(ty), None)
+                .map_err(fail)?;
+        }
+        dt::CARD_GRANT => {
+            graft::queue_card_grant(run, &board["run_offers"], 2, 2).map_err(fail)?;
+            // C# commits both cards together. The original driver commits one
+            // at a time. Advance only the private mirror by the witnessed pick.
+            if let Some(idx) = rows.iter().position(|row| row["picked"] == true) {
+                sts2_e2e::env::take_run_action(run, &json!({"action":"grant_deck_card","idx":idx}))
+                    .map_err(fail)?;
+            }
+            let grant = run
+                .run_state
+                .pending_card_grants
+                .first()
+                .ok_or_else(|| fail("Missing active grant"))?;
+            if grant.pick != 2 - picked(board)
+                || grant.min_pick != grant.pick
+                || grant
+                    .options
+                    .iter()
+                    .map(|c| (c.card_id.to_python_name(), c.upgrade_level()))
+                    .ne(rows.iter().filter(|r| r["picked"] != true).map(|r| {
+                        (
+                            r["id"].as_str().unwrap(),
+                            r["upgrade_level"].as_u64().unwrap() as u8,
+                        )
+                    }))
+            {
+                return Err(fail("Grant identity or count drift"));
+            }
+        }
         dt::CARD_REMOVE => run.debug_queue_deck_removals(1),
         dt::CARD_UPGRADE => run.debug_queue_deck_upgrades(1),
         dt::BOSS_RELIC => {
@@ -323,9 +429,11 @@ pub(super) fn reconstruct(board: &Value, run: &mut RunManager) -> Result<()> {
 pub(super) fn actions(board: &Value, run: &RunManager) -> Result<BTreeMap<Action, Value>> {
     let dtype = dtype(board).ok_or_else(|| fail("Unknown native decision"))?;
     let rows = list(board, "run_offers", 128)?;
-    if matches!(dtype, dt::CARD_REMOVE | dt::CARD_UPGRADE) {
+    if matches!(dtype, dt::CARD_REMOVE | dt::CARD_UPGRADE | dt::CARD_ENCHANT) {
         let order = if dtype == dt::CARD_REMOVE {
             run.run_state.removal_offer_order()
+        } else if dtype == dt::CARD_ENCHANT {
+            run.enchant_eligible_deck_indices()
         } else {
             run.run_state
                 .master_deck
@@ -352,6 +460,8 @@ pub(super) fn actions(board: &Value, run: &RunManager) -> Result<BTreeMap<Action
             }
             let key = if dtype == dt::CARD_REMOVE {
                 Action::RemoveDeck(i as u64)
+            } else if dtype == dt::CARD_ENCHANT {
+                Action::Enchant(i as u64)
             } else {
                 Action::SmithCard(i as u64)
             };
@@ -363,9 +473,12 @@ pub(super) fn actions(board: &Value, run: &RunManager) -> Result<BTreeMap<Action
         return Ok(actions);
     }
     rows.iter()
-        .map(|row| {
+        .filter(|row| row["picked"] != true)
+        .enumerate()
+        .map(|(slot, row)| {
             let index = row["index"].as_u64().unwrap();
             let key = match dtype {
+                dt::CARD_GRANT => Action::Grant(slot as u64),
                 dt::NEOW => Action::EventChoice(index),
                 dt::CARD_BUNDLE => Action::Reward(Some(index)),
                 dt::BOSS_RELIC => Action::BossRelic(index),
